@@ -184,6 +184,26 @@ send_until_pane_command() {
   return 1
 }
 
+# Wait for the snapshot count to fall to at most $1.
+#
+# save-state.sh prunes in a background subshell, so counting straight after it
+# returns can still include snapshots that are about to be removed.
+wait_for_manifest_count_at_most() {
+  local limit="$1"
+  local root="$2"
+  local attempts="${3:-50}"
+  local delay="${4:-0.2}"
+  local i count
+
+  for ((i = 0; i < attempts; i++)); do
+    count="$(find "$root" -name manifest.json | wc -l | tr -d ' ')"
+    [ "$count" -le "$limit" ] && return 0
+    sleep "$delay"
+  done
+
+  return 1
+}
+
 wait_for_jq_value() {
   local path="$1"
   local jq_expr="$2"
@@ -3374,16 +3394,7 @@ test_retention_boundary_values() {
   export TMUX_REVIVE_RETENTION_MANUAL_AGE_DAYS=0
   "$save_state" --reason "retention-trigger"
 
-  # save-state.sh prunes in a background subshell, so the count can still
-  # include the snapshot that is about to be removed.  tests/retention.bats
-  # waits the same way.
-  local attempts=0
-  while [ "$attempts" -lt 50 ]; do
-    count_after="$(find "$snapshots_root" -name manifest.json | wc -l | tr -d ' ')"
-    [ "$count_after" -ge "$count_before" ] || break
-    sleep 0.2
-    attempts=$((attempts + 1))
-  done
+  wait_for_manifest_count_at_most "$count_before" "$snapshots_root" || true
   count_after="$(find "$snapshots_root" -name manifest.json | wc -l | tr -d ' ')"
   [ "$count_after" -le "$count_before" ] || fail "retention policy did not prune (before=$count_before after=$count_after)"
   unset TMUX_REVIVE_RETENTION_MANUAL_COUNT TMUX_REVIVE_RETENTION_MANUAL_AGE_DAYS
@@ -3421,6 +3432,7 @@ test_retention_zero_limits() {
   export TMUX_REVIVE_RETENTION_MANUAL_COUNT=2
   export TMUX_REVIVE_RETENTION_MANUAL_AGE_DAYS=0
   "$save_state" --reason "zero-age-trigger"
+  wait_for_manifest_count_at_most 3 "$snapshots_root" || true
   count_after3="$(find "$snapshots_root" -name manifest.json | wc -l | tr -d ' ')"
   [ "$count_after3" -le 3 ] || fail "age=0 count=2 should prune to ~2 kept (got $count_after3)"
 
