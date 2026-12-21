@@ -1871,7 +1871,12 @@ test_restored_nvim_command_not_added_to_zsh_history() {
   sample_dir="$(cd "$case_root" && pwd -P)"
   file_a="$sample_dir/file-a.txt"
   nvim_socket="$nvim_socket_dir/headless-nvim.sock"
-  history_probe="$case_root/nvim-history-probe.txt"
+  # Keep the probe out of the case directory: this case is *named*
+  # "restored-nvim-command-not-in-zsh-history", so every path under it
+  # contains "nvim" -- and the probe command appears in the history it lists,
+  # which made the "nvim must not be in the history" assertion match its own
+  # redirect target.
+  history_probe="$nvim_socket_dir/history-probe.txt"
   zdotdir="$case_root/zdotdir"
   save_test_shell_env
   setup_test_zsh_env "$zdotdir" ': 1700000000:0;echo seeded-history'
