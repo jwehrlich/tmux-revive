@@ -379,8 +379,14 @@ def sort_rows(rows, mode='attention'):
 # ---------------------------------------------------------------------------
 
 class Tmux:
-    def __init__(self, socket='', client='', panel_session=''):
+    def __init__(self, socket='', client='', panel_session='', panel_socket=''):
         self.base = ['tmux'] + (['-S', socket] if socket else [])
+        # The panel's own session lives on a separate server so it never shows
+        # up in the user's session list, and `tmux attach` with no target can
+        # never land on it.  Agent discovery and switching stay on the main
+        # server; only the panel's own lifecycle uses this one.
+        self.panel_base = ['tmux'] + (['-S', panel_socket] if panel_socket
+                                      else ['-S', socket] if socket else [])
         self.client = client
         self.panel_session = panel_session
         self.current_session = ''
@@ -394,6 +400,10 @@ class Tmux:
             return self.call(*args)
         except BackendError:
             return ''
+
+    def panel_call(self, *args, timeout=2.5) -> str:
+        """Run a command against the server hosting the panel's own session."""
+        return run(self.panel_base + list(args), timeout=timeout)
 
     def resolve_client(self, required=True):
         if not self.client:
@@ -468,8 +478,8 @@ class Tmux:
         if not self.panel_session:
             return True
         try:
-            clients = self.call('list-clients', '-t', '=' + self.panel_session,
-                                '-F', '#{client_name}')
+            clients = self.panel_call('list-clients', '-t', '=' + self.panel_session,
+                                      '-F', '#{client_name}')
         except BackendError:
             return True
         return bool(clients.strip())
@@ -499,8 +509,12 @@ class Tmux:
         return True
 
     def hide_panel(self):
-        if self.panel_session:
-            self.try_call('detach-client', '-s', self.panel_session)
+        if not self.panel_session:
+            return
+        try:
+            self.panel_call('detach-client', '-s', '=' + self.panel_session)
+        except BackendError:
+            pass
 
     def request_panel(self, action: str, dx: int = 0, dy: int = 0):
         """Ask whichever process owns the popup to move, resize or close it.
@@ -1323,6 +1337,8 @@ def main() -> int:
                         help='hidden session hosting the panel (excluded from scans)')
     parser.add_argument('--runtime-dir', default='',
                         help='per-server agentmon runtime dir (from agent-common.sh)')
+    parser.add_argument('--panel-socket', default='',
+                        help='socket of the server hosting the panel session')
     parser.add_argument('--sort', default='attention', choices=['attention', 'location'])
     parser.add_argument('--tui', action='store_true',
                         help='run the split-view UI on the current terminal')
@@ -1346,7 +1362,8 @@ def main() -> int:
             backend = Demo()
             socket_key = ''
         else:
-            backend = Tmux(args.socket, args.client, args.panel_session)
+            backend = Tmux(args.socket, args.client, args.panel_session,
+                           args.panel_socket)
             socket_key = 'resolved' if args.runtime_dir else backend.socket_key()
             if args.panel and not args.client:
                 args.client = read_panel(socket_key).get('client', '')

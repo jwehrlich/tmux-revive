@@ -174,10 +174,11 @@ popup borders. So a movable panel has to be constructed.
 
 The panel is therefore two parts:
 
-1. **A hidden session** (`@tmux-revive-agent-panel-session`, default
-   `_revive_agent_inbox`) whose single pane runs `agent/agent-inbox.py --panel`.
-   This process owns all observed state: the selected row, the filter, the
-   scroll position and the per-pane activity history.
+1. **A session on its own tmux server** (`@tmux-revive-agent-panel-session`,
+   default `_revive_agent_inbox`) whose single pane runs
+   `agent/agent-inbox.py --panel`. This process owns all observed state: the
+   selected row, the filter, the scroll position and the per-pane activity
+   history.
 2. **A popup** whose only job is to attach a client to that session:
    `display-popup -E "unset TMUX; exec tmux -S <socket> attach -t =<panel>"`.
    `$TMUX` must be unset or tmux refuses to nest the attach.
@@ -198,9 +199,25 @@ Consequences worth knowing:
   warm, so reopening is instant and keeps your place. `Q` stops it for real.
 - While hidden, the pollers idle: the UI stops querying tmux entirely until a
   client attaches again.
-- The hidden session is excluded from snapshots by name in `save-state.sh`
-  (§14, M6 note) and from agent discovery, so it never self-detects and never
-  comes back on restore.
+- **The panel session is on a separate tmux server.** On the user's own server
+  it was a first-class session, and `attach-session` with no target picks the
+  most recently used one — so after opening the panel once, a plain `tmux a`
+  landed in the agent inbox. tmux has no notion of a hidden session, so the only
+  real fix is for the panel not to be a session on that server at all. A popup
+  can attach a client across servers, so this costs nothing.
+
+  The socket lives beside tmux's own
+  (`${TMUX_TMPDIR:-/tmp}/tmux-<uid>/revive-agent-<socket_key>.sock`), *not* in
+  the runtime directory: a unix socket path is limited to about 108 bytes, and a
+  data directory nested a few levels deep exceeds that, failing with `File name
+  too long`. The path falls back to a digest of the key if it would still be too
+  long.
+
+  This also turns the snapshot exclusion and the `client-attached` guard from
+  load-bearing into defence in depth — the main server never sees the session or
+  its client. Both are kept, to cover a session left behind by an older version,
+  which `migrate_legacy_panel_session` removes on the next open (only when it
+  really is the UI, and not a user session that happens to share the name).
 - A popup costs 2 cells of border each way, so the minimum geometry is 57x16
   for the UI's 55x12 interior (a row of margin beyond the strict minimum). The
   "panel too small" screen still accepts the keys that make it bigger, so it is

@@ -16,8 +16,28 @@ setup() {
 }
 
 teardown() {
+  # The panel runs on its own tmux server, which _teardown_case knows nothing
+  # about.  Left running, its UI process keeps bats' output pipe open and the
+  # run never finishes.
+  local psock
+  psock="$(_panel_socket 2>/dev/null || printf '')"
+  if [ -n "$psock" ]; then
+    "$real_tmux" -S "$psock" kill-server >/dev/null 2>&1 || true
+    rm -f "$psock" 2>/dev/null || true
+  fi
   "$real_tmux" -L "$socket_name" kill-session -t "=_revive_agent_inbox" >/dev/null 2>&1 || true
   _teardown_case
+}
+
+# Where the panel's own server lives, asked of the code that decides it.
+_panel_socket() {
+  bash -c "source '$tmux_revive_dir/agent/agent-common.sh'; \
+    tmux_revive_agent_panel_socket"
+}
+
+# Run a tmux command against the panel's own server.
+_panel_tmux() {
+  "$real_tmux" -S "$(_panel_socket)" "$@"
 }
 
 # Resolve the per-server agentmon runtime directory the scripts will use.
@@ -329,16 +349,63 @@ EOF
   # session".  When that failure was discarded the panel kept the global status
   # line inside the popup and lost a row of the UI to it.
   local sid
-  sid="$(tmux list-sessions -F '#{session_id} #{session_name}' \
+  sid="$(_panel_tmux list-sessions -F '#{session_id} #{session_name}' \
     | awk '$2 == "_revive_agent_inbox" { print $1 }')"
   [ -n "$sid" ] || fail "the hidden panel session was not created"
 
-  assert_eq "off" "$(tmux show-options -t "$sid" -v status)" \
+  assert_eq "off" "$(_panel_tmux show-options -t "$sid" -v status)" \
     "the panel hides the status line even though the global default is on"
-  assert_eq "None" "$(tmux show-options -t "$sid" -v prefix)" \
+  assert_eq "None" "$(_panel_tmux show-options -t "$sid" -v prefix)" \
     "keys typed in the panel reach the UI rather than tmux"
-  assert_eq "1" "$(tmux show-options -t "$sid" -v @tmux-revive-transient-session)" \
-    "the panel session is marked transient"
+}
+
+@test "the panel never becomes a session on the user's server" {
+  tmux new-session -d -s work -x 200 -y 60
+  tmux set-option -g @tmux-revive-agent-monitor on
+
+  run "$agent_panel" --open --client fake-client
+
+  # A target-less `tmux attach` picks the most recently used session, so a
+  # panel session on the user's own server would be what `tmux a` lands on.
+  local sessions
+  sessions="$(tmux list-sessions -F '#{session_name}' | tr '\n' ' ')"
+  assert_contains "$sessions" "work" "the user's own session is still there"
+  assert_not_contains "$sessions" "_revive_agent_inbox" \
+    "the panel session is not on the user's server"
+
+  # It does exist, on its own server.
+  assert_contains "$(_panel_tmux list-sessions -F '#{session_name}')" \
+    "_revive_agent_inbox" "the panel session runs on its own server"
+
+  # And the socket has to fit in sockaddr_un, whatever the data directory is.
+  local psock
+  psock="$(_panel_socket)"
+  [ "${#psock}" -le 100 ] || fail "panel socket path is too long: ${#psock}"
+}
+
+@test "a panel session left on the user's server by an older version is removed" {
+  tmux new-session -d -s work -x 200 -y 60
+  tmux set-option -g @tmux-revive-agent-monitor on
+  # Older versions put the UI on the user's own server.  Imitate one, including
+  # the command it ran, since that is how it is told apart from a user session
+  # that merely shares the name.
+  tmux new-session -d -s _revive_agent_inbox "sh -c 'echo agent-inbox.py; sleep 60'"
+
+  run "$agent_panel" --open --client fake-client
+
+  assert_not_contains "$(tmux list-sessions -F '#{session_name}' | tr '\n' ' ')" \
+    "_revive_agent_inbox" "the stale same-server session is cleaned up"
+}
+
+@test "a user session that merely shares the panel name is left alone" {
+  tmux new-session -d -s work -x 200 -y 60
+  tmux set-option -g @tmux-revive-agent-monitor on
+  tmux new-session -d -s _revive_agent_inbox
+
+  run "$agent_panel" --open --client fake-client
+
+  assert_contains "$(tmux list-sessions -F '#{session_name}' | tr '\n' ' ')" \
+    "_revive_agent_inbox" "a session that is not our UI is not killed"
 }
 
 @test "mouse hit-testing maps screen rows to sidebar entries" {

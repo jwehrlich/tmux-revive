@@ -40,6 +40,24 @@ tmux_revive_agent_panel_path() {
   printf '%s/panel.json\n' "$(tmux_revive_agent_runtime_dir)"
 }
 
+# The panel's UI session lives on its own tmux server, so it never shows up in
+# the user's session list and a target-less `tmux attach` can never land on it.
+# One socket per main server, kept alongside tmux's own sockets rather than in
+# the runtime directory: a unix socket path is limited to about 108 bytes, and
+# a data directory nested a few levels deep blows straight past that.
+tmux_revive_agent_panel_socket() {
+  local dir key path
+  dir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
+  key="$(tmux_revive_socket_key)"
+  path="$dir/revive-agent-$key.sock"
+  if [ "${#path}" -gt 100 ]; then
+    key="$(printf '%s' "$key" | cksum | cut -d' ' -f1)"
+    path="$dir/revive-agent-$key.sock"
+  fi
+  mkdir -p "$dir" 2>/dev/null || true
+  printf '%s\n' "$path"
+}
+
 tmux_revive_agent_log_path() {
   printf '%s/agent.log\n' "$(tmux_revive_agent_runtime_dir)"
 }
@@ -114,6 +132,7 @@ tmux_revive_agent_inbox() {
     --socket "$socket" \
     --runtime-dir "$(tmux_revive_agent_runtime_dir)" \
     --panel-session "$(tmux_revive_agent_panel_session)" \
+    --panel-socket "$(tmux_revive_agent_panel_socket)" \
     "$@"
 }
 

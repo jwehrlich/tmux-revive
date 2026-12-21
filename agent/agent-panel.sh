@@ -25,6 +25,12 @@ source "$PANEL_DIR/agent-common.sh"
 MIN_WIDTH=57
 MIN_HEIGHT=16
 
+# Everything about the panel's own session goes to its own server; everything
+# about the user's panes and the popup goes to the main one.
+panel_tmux() {
+  command tmux -S "$(tmux_revive_agent_panel_socket)" "$@"
+}
+
 usage() {
   cat <<'USAGE'
 Usage: agent-panel.sh [--open|--toggle|--kill|--center]
@@ -184,13 +190,26 @@ take_request() {
 }
 
 panel_alive() {
-  tmux has-session -t "=$panel_session" 2>/dev/null || return 1
+  panel_tmux has-session -t "=$panel_session" 2>/dev/null || return 1
   # A crashed UI leaves a dead pane behind; treat that as not alive.
-  [ "$(tmux list-panes -t "=$panel_session" -F '#{pane_dead}' 2>/dev/null | head -n 1)" != "1" ]
+  [ "$(panel_tmux list-panes -t "=$panel_session" -F '#{pane_dead}' 2>/dev/null | head -n 1)" != "1" ]
 }
 
 panel_visible() {
-  [ -n "$(tmux list-clients -t "=$panel_session" -F '#{client_name}' 2>/dev/null)" ]
+  [ -n "$(panel_tmux list-clients -t "=$panel_session" -F '#{client_name}' 2>/dev/null)" ]
+}
+
+# Earlier versions put the UI session on the user's own server, where a
+# target-less `tmux attach` would land on it.  Remove such a leftover, but only
+# when it really is our UI and not a session that happens to share the name.
+migrate_legacy_panel_session() {
+  tmux has-session -t "=$panel_session" 2>/dev/null || return 0
+  if tmux list-panes -t "=$panel_session" \
+       -F '#{pane_start_command}#{pane_current_command}' 2>/dev/null \
+       | grep -q 'agent-inbox'; then
+    tmux kill-session -t "=$panel_session" 2>/dev/null || true
+    tmux_revive_agent_log "removed the legacy panel session from the main server"
+  fi
 }
 
 ensure_panel() {
@@ -198,7 +217,7 @@ ensure_panel() {
   if panel_alive; then
     return 0
   fi
-  tmux kill-session -t "=$panel_session" 2>/dev/null || true
+  panel_tmux kill-session -t "=$panel_session" 2>/dev/null || true
 
   python="$(tmux_revive_agent_python)" || {
     tmux display-message "tmux-revive: agent panel needs python3 (set @tmux-revive-agent-python)"
@@ -207,14 +226,15 @@ ensure_panel() {
   socket="$(tmux_revive_agent_socket_path)"
   # Keep the UI's stderr: the pane closes with the process, so a crash would
   # otherwise leave nothing to diagnose.
-  command="$(printf '%q %q --panel --socket %q --panel-session %q --runtime-dir %q --sort %q 2>>%q' \
-    "$python" "$(tmux_revive_agent_inbox_bin)" "$socket" "$panel_session" \
+  command="$(printf '%q %q --panel --socket %q --panel-socket %q --panel-session %q --runtime-dir %q --sort %q 2>>%q' \
+    "$python" "$(tmux_revive_agent_inbox_bin)" "$socket" \
+    "$(tmux_revive_agent_panel_socket)" "$panel_session" \
     "$(tmux_revive_agent_runtime_dir)" \
     "$(tmux_revive_get_global_option '@tmux-revive-agent-sort' 'attention')" \
     "$(tmux_revive_agent_log_path)")"
 
   local panel_id
-  panel_id="$(tmux new-session -d -P -F '#{session_id}' -s "$panel_session" \
+  panel_id="$(panel_tmux new-session -d -P -F '#{session_id}' -s "$panel_session" \
     -x "$(( PW - 2 ))" -y "$(( PH - 2 ))" "$command" 2>/dev/null)" || panel_id=""
   if [ -z "$panel_id" ]; then
     tmux display-message "tmux-revive: could not start the agent panel"
@@ -229,18 +249,15 @@ ensure_panel() {
   local opt
   for opt in 'status off' 'prefix None' 'prefix2 None'; do
     # shellcheck disable=SC2086
-    if ! tmux set-option -t "$panel_id" $opt 2>/dev/null; then
+    if ! panel_tmux set-option -t "$panel_id" $opt 2>/dev/null; then
       tmux_revive_agent_log "could not set '$opt' on $panel_id"
     fi
   done
-  # Excluded from snapshots by name in save-state.sh; marked transient as well
-  # so nothing else in the plugin mistakes it for a user session.
-  tmux_revive_mark_transient_session "$panel_id"
-  tmux_revive_agent_log "started panel session $panel_session ($panel_id, ${PW}x${PH})"
+  tmux_revive_agent_log "started panel session $panel_session ($panel_id, ${PW}x${PH}) on its own server"
 }
 
 hide_panel() {
-  tmux detach-client -s "=$panel_session" 2>/dev/null || true
+  panel_tmux detach-client -s "=$panel_session" 2>/dev/null || true
 }
 
 # Wait for the previous popup to actually go away, so the new one does not race
@@ -254,12 +271,12 @@ await_hidden() {
 }
 
 show_popup() {
-  local socket attach
-  socket="$(tmux_revive_agent_socket_path)"
+  local attach
   # The popup must not inherit $TMUX, or tmux refuses to nest the attach.
   # Attach errors would otherwise vanish with the popup, so keep them.
   attach="$(printf 'unset TMUX; exec tmux -S %q attach -t %q 2>>%q' \
-    "$socket" "=$panel_session" "$(tmux_revive_agent_log_path)")"
+    "$(tmux_revive_agent_panel_socket)" "=$panel_session" \
+    "$(tmux_revive_agent_log_path)")"
   local err
   local pos_x="$PX" pos_y="$PY"
   if [ "${PCENTER:-0}" = "1" ]; then
@@ -374,7 +391,11 @@ action_request() {
 }
 
 action_kill() {
-  tmux kill-session -t "=$panel_session" 2>/dev/null || true
+  # Leave no idle server behind: the panel's server exists only for this one
+  # session.  The legacy same-server session is cleaned up too, so --kill is a
+  # reliable "stop the panel" for anyone upgrading.
+  migrate_legacy_panel_session
+  panel_tmux kill-server 2>/dev/null || true
   rm -f "$(tmux_revive_agent_panel_path)" "$(request_path)" 2>/dev/null || true
   tmux_revive_agent_log "panel stopped"
 }
@@ -407,6 +428,7 @@ main() {
   # The panel and the UI both redirect into this directory; creating it lazily
   # would make those redirections fail and take the pane down with them.
   mkdir -p "$(tmux_revive_agent_runtime_dir)" 2>/dev/null || true
+  migrate_legacy_panel_session
 
   if [ "$mode" = "kill" ]; then
     action_kill

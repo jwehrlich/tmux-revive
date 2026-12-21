@@ -340,9 +340,11 @@ terminals it mirrors.
 
 ### How it is built
 
-The panel is a tmux popup attached to a hidden session (`_revive_agent_inbox`)
-that holds the UI process. That session is excluded from snapshots and from
-agent discovery, so it is never saved, never restored, and never lists itself.
+The panel is a tmux popup attached to a session (`_revive_agent_inbox`) that
+holds the UI process. **That session lives on its own tmux server**, not yours,
+so it never appears in `tmux ls`, `tmux a` can never land on it, and it is never
+saved or restored. Its socket sits next to tmux's own, as
+`revive-agent-<server>.sock`.
 
 Runtime state lives in `runtime/<socket>/agentmon/` under your data directory:
 `state.json`, `agent-pane-marks.json`, `panel.json` and `agent.log` (which
@@ -360,6 +362,9 @@ captures the UI's stderr — check it first if the panel misbehaves).
   the scan and your Enter; the switch is refused rather than dropping you
   somewhere unrelated.
 - **The panel will not open** — read `runtime/<socket>/agentmon/agent.log`.
+- **`tmux a` opens the panel** — that was a bug in the first version, which put
+  the UI session on your own server. Stop the panel once with `--kill` above and
+  reopen it; the stale session is removed automatically.
 - **An agent is listed but `Enter` seems to do nothing** — check you are not
   already looking at that pane; otherwise the footer shows why the switch was
   refused.
@@ -371,13 +376,8 @@ captures the UI's stderr — check it first if the panel misbehaves).
   ~/.tmux/plugins/tmux-revive/agent/agent-panel.sh --kill
   ```
 
-  If you stop it with tmux directly, quote the target — in zsh a bare
-  `=_revive_agent_inbox` is an *equals expansion* and fails with
-  `_revive_agent_inbox not found` before tmux ever sees it:
-
-  ```sh
-  tmux kill-session -t '=_revive_agent_inbox'
-  ```
+  The panel is on its own tmux server, so plain `tmux kill-session` will not
+  find it — use `--kill` above, which also clears the socket.
 
 ## Save / Restore / Resume
 

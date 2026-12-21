@@ -57,6 +57,18 @@
 
 ### Fixes (same day, from first real use)
 
+- **`tmux a` opened the agent panel** — the UI session was a first-class session
+  on the user's own server, and a target-less `attach-session` picks the most
+  recently used session, so after opening the panel once a plain `tmux a` landed
+  in it. tmux has no hidden sessions, so the panel now runs on its own tmux
+  server: it no longer appears in `tmux ls`, cannot be attached by accident, and
+  the snapshot and restore-prompt guards become defence in depth rather than
+  load-bearing. A session left on the main server by an earlier version is
+  removed on the next open, but only when it really is the UI and not a session
+  that happens to share the name. The socket is kept next to tmux's own rather
+  than in the runtime directory, because a unix socket path cannot exceed about
+  108 bytes.
+
 - **Claude Code was not detected** — the official installer runs
   `~/.local/share/claude/versions/<version>`, whose process name is the version
   number, started from a shell wrapper script. Neither process is named
@@ -87,7 +99,7 @@
 
 ### Tests
 
-- `tests/agentmon.bats` (15 tests, wired into CI) covering detection, the
+- `tests/agentmon.bats` (18 tests, wired into CI) covering detection, the
   fixtures in `tests/fixtures/agent-screens/`, state inference, jump priority,
   mark round-trip, popup geometry and clamping, state-file privacy, snapshot
   exclusion of the panel session, wrapper/versioned-install detection, tmux
