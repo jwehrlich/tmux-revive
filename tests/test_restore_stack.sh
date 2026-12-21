@@ -3045,7 +3045,10 @@ test_save_lock_contention_queues_followup_save() {
   mkdir -p "$lock_dir"
   jq -cn --argjson pid "$$" --argjson started_at "$(date +%s)" '{ pid: $pid, started_at: $started_at }' >"$lock_meta"
 
-  "$save_state" --reason contention-test
+  # Queueing a follow-up is auto-mode behaviour: a manual save reports "save in
+  # progress" and exits 1 instead, which is what this was tripping over.
+  # tests/save.bats exercises the same path with --auto.
+  "$save_state" --auto --reason contention-test
 
   [ -f "$pending_path" ] || fail "save lock contention did not queue a follow-up save"
   pass "save-lock-contention-queues-followup-save"
