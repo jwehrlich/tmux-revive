@@ -13,9 +13,11 @@
   - Manage-mode keys: `a` show/hide the panel, `A` jump to the agent needing
     attention, `M` mark the current pane as an agent pane, `d` unmark it.
   - Panel keys: `j`/`k` select, `/` filter, `PgUp`/`PgDn` preview history,
-    `H J K L` move, `-`/`=` resize, `0` re-centre, `q` hide, `Q` stop.
+    `m` move/resize mode, `q` hide, `Q` stop. Mouse: wheel scrolls either
+    side, click selects, double click opens.
 - **Movable popup** — tmux cannot reposition an open popup, so the panel is a
-  popup attached to a hidden session that holds the UI process. Moving closes
+  popup attached to a session, on its own tmux server, that holds the UI
+  process. Moving closes
   and reopens the popup around that process, so selection, filter, scroll
   position and activity history all survive a move. Hiding keeps the process
   warm and stops it querying tmux, so reopening is instant and idling is free.
@@ -32,8 +34,8 @@
 
 ### Behaviour
 
-- `save-state.sh` skips the agent panel's hidden session, so it is never
-  snapshotted and never returns on restore.
+- `save-state.sh` skips the agent panel's session by name, so a session left
+  by an earlier version is never snapshotted and never returns on restore.
 - Agent state lives in `runtime/<socket>/agentmon/`, keyed per tmux server
   because tmux pane ids are only unique within one server.
 
@@ -106,6 +108,20 @@
   centring versus an explicitly moved panel, the panel session's own status line
   and prefix, mouse hit-testing, and the restore prompt staying out of the
   panel's way.
+
+## 2026-05-12 — Shortcut Carousel
+
+### New Features
+
+- **Shortcut carousel toggle** — `prefix m C` now starts and stops a
+  rotating carousel across all live pane shortcuts, and the same action
+  is available from the tmux-revive manage menu as **Rotate shortcuts**.
+- **Shortcut slot 0 support** — pane shortcuts now cover `0–9` instead
+  of `1–9`, including picker prompts, manage-mode bindings, and
+  manifest restore.
+- **Configurable carousel speed** — `@tmux-revive-shortcut-carousel-interval`
+  controls the seconds between carousel rotations.
+
 
 ## 2026-04-20 — Pane Shortcuts
 

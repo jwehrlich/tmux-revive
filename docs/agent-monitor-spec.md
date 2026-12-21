@@ -78,7 +78,7 @@ Verified against the codebase. Reuse these; do not reinvent.
 | Must write idle-shell check for `m G` | `tmux_revive_command_is_shell` exists (`zsh\|bash\|sh\|fish`) | Reuse verbatim |
 | Snapshot integration needs core edits | Post-save path already exports `TMUX_REVIVE_HOOK_SNAPSHOT_DIR` (`save-state.sh:267`) | Snapshot annotation is low-risk; see review B |
 | Help lives in a file | Help is an inline `display-menu` in `revive.tmux:118-130` | Update that block + README |
-| Manage keys `a A g G M d` may collide | Used set is `m t r b l s R q Escape x u U 1-9 ?` — no collision | Keys are free; `d` (not `U`) for unmark is correct |
+| Manage keys `a A g G M d` may collide | Used set is `m t r b l s R q Escape x u U C 0-9 ?` — no collision | Keys are free; `d` (not `U`) for unmark is correct |
 
 Reusable helpers (all in `lib/state-common.sh`):
 `tmux_revive_runtime_dir`, `tmux_revive_socket_key`, `tmux_revive_process_table`,
@@ -334,7 +334,9 @@ Move mode exists because the direct keys were not discoverable: lowercase
 is still avoided — it reaches curses as a bare `Escape` prefix, which would
 collide with "hide".
 
-Already-used revive keys to avoid: `m t r b l s R q Escape x u U 1-9 ?`.
+Already-used revive keys to avoid: `m t r b l s R q Escape x u U C 0-9 ?`
+(`C` and slot `0` arrived with the shortcut carousel; the agent keys still do
+not collide).
 
 Jump priority order (`prefix + m A`):
 ```
