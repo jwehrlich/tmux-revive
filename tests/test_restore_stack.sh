@@ -390,8 +390,15 @@ setup_test_zsh_env() {
   local history_seed="${2:-}"
 
   mkdir -p "$zdotdir"
+  # Point zsh at the seeded history explicitly.  Left to the environment, zsh
+  # defaults to SAVEHIST=0 and an unset HISTFILE, so the seeded entry is never
+  # loaded and `fc -ln 1` comes back without it -- which passed locally only
+  # because a system zshrc happened to set HISTFILE.
   cat >"$zdotdir/.zshrc" <<'EOF'
 PROMPT='%# '
+HISTFILE="${ZDOTDIR:-$HOME}/.zsh_history"
+HISTSIZE=1000
+SAVEHIST=1000
 setopt hist_ignore_space
 EOF
   if [ -n "$history_seed" ]; then
