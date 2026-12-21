@@ -2045,7 +2045,10 @@ test_three_window_mixed_restore_scenario() {
   done
 
   send_line "$window2_pane2" "cd $(printf '%q' "$dir_gamma") && ls"
-  sleep 1
+  # Wait for the listing itself rather than a fixed second: the save captures
+  # the pane's visible text, so the output has to be on screen first.
+  wait_for_pane_text "$window2_pane2" "$(basename "$file_gamma")" 60 0.25 \
+    || fail "window2 pane2 ls output did not appear before save"
 
   send_until_pane_command "$window3_pane1" "cd $(printf '%q' "$dir_delta") && tail -f $(printf '%q' "$file_delta")" tail \
     || fail "window3 pane1 did not start tail before save"
@@ -2162,7 +2165,10 @@ test_two_window_layout_restore_scenario() {
   done
 
   send_line "$window2_pane2" "cd $(printf '%q' "$ls_dir") && ls"
-  sleep 1
+  # As above: wait for the listing, not for a second to pass.  alpha.txt is
+  # what the post-restore assertion looks for in this pane's transcript.
+  wait_for_pane_text "$window2_pane2" "alpha.txt" 60 0.25 \
+    || fail "window2 pane2 ls output did not appear before save"
 
   "$save_state" --reason test-two-window-layout-restore-scenario
 
