@@ -23,7 +23,7 @@ Restore is intentionally conservative — it does not try to blindly restart eve
 - [fzf](https://github.com/junegunn/fzf) — interactive picker UI
 - [jq](https://github.com/jqlang/jq) — snapshot JSON processing
 - [yq](https://github.com/mikefarah/yq) — template YAML processing
-- (optional) [neovim](https://neovim.io/) — for nvim session restore
+- (optional) [neovim](https://neovim.io/) 0.11–0.13 — for nvim session restore
 - (optional) python 3.9+ with `curses` — only for the AI agent panel
 
 ## Installation
@@ -358,6 +358,11 @@ set -g @tmux-revive-agent-panel-key 'a'           # keys inside manage mode
 set -g @tmux-revive-agent-jump-key 'A'
 set -g @tmux-revive-agent-mark-key 'M'
 set -g @tmux-revive-agent-unmark-key 'd'
+
+# Needed only so Ctrl+Enter can open an agent's pane while you are interacting
+# with it; 'o' does the same without it. Not a tmux-revive option -- it is a
+# tmux server option, and it has to be set in your own config, not the panel's.
+set -s extended-keys always
 ```
 
 ### Privacy

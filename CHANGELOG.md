@@ -7,9 +7,9 @@
 - **AI agent panel** — a movable floating panel listing every Claude Code,
   Codex, OpenCode and GitHub Copilot CLI pane on the server, with the session
   list on the left and a live preview of the selected agent filling the rest.
-  `Enter` switches to that agent's real pane. Opt-in via
-  `@tmux-revive-agent-monitor 'on'`; needs python 3.9+ with `curses`, and the
-  rest of the plugin is unaffected without it.
+  `Enter` talks to that agent in place, `Ctrl+Enter` (or `o`) opens its real
+  pane. Opt-in via `@tmux-revive-agent-monitor 'on'`; needs python 3.9+ with
+  `curses`, and the rest of the plugin is unaffected without it.
   - Manage-mode keys: `a` show/hide the panel, `A` jump to the agent needing
     attention, `M` mark the current pane as an agent pane, `d` unmark it.
   - Panel keys: `j`/`k` select, `/` filter, `PgUp`/`PgDn` preview history,
@@ -131,6 +131,17 @@
   session on the user's server, the panel's server not reading the user's tmux
   config, the key mapping used to forward keystrokes to an agent, and Ctrl+Enter
   being recognised without swallowing a real Escape.
+- **Neovim is pinned in CI and tested across versions** — the workflow used to
+  install whatever `releases/latest` pointed at, which is how 0.13 broke the
+  suite on an unrelated commit. Dependency setup moved to a composite action
+  taking the Neovim tag, and a matrix job runs `tests/nvim.bats` plus the
+  history-ignore case against 0.11.7, 0.12.7 and 0.13.0.
+- **Dropped the nvim persistence-policy case** — it `dofile`d
+  `nvim/lua/core/{options,autocmds}.lua`, which this repo does not ship, and
+  asserted swapfile/undofile/undodir and save-on-`InsertLeave`. None of that is
+  tmux-revive's: `send_to_nvim.lua` sets no such option and registers no such
+  autocommand, so the case could only ever pass against the author's personal
+  config and was skipped everywhere else.
 
 ## 2026-05-12 — Shortcut Carousel
 
