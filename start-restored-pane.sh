@@ -159,8 +159,22 @@ make_zsh_wrapper() {
   local real_zdotdir="${ZDOTDIR:-$HOME}"
   local history_load_snippet command_restore_snippet histfile_path
   histfile_path="$(tmux_revive_shell_history_file "$shell_bin")"
+  # Load the history on the first prompt rather than here.  zsh has not set up
+  # its history list while .zshrc is still running, so `fc -R` at this point
+  # can silently do nothing -- leaving a restored pane with no history at all
+  # on a system whose zsh config does not load it some other way.
   history_load_snippet='if [ -f "$HISTFILE" ]; then
-  builtin fc -R "$HISTFILE" 2>/dev/null || true
+  tmux_revive_load_history() {
+    builtin fc -R "$HISTFILE" 2>/dev/null || true
+    add-zsh-hook -d precmd tmux_revive_load_history 2>/dev/null || true
+    unfunction tmux_revive_load_history 2>/dev/null || true
+  }
+  if autoload -Uz add-zsh-hook 2>/dev/null && add-zsh-hook precmd tmux_revive_load_history 2>/dev/null; then
+    :
+  else
+    builtin fc -R "$HISTFILE" 2>/dev/null || true
+    unfunction tmux_revive_load_history 2>/dev/null || true
+  fi
 fi'
   command_restore_snippet='if [ -n "${TMUX_REVIVE_RESTORE_COMMAND:-}" ]; then
   setopt hist_ignore_space 2>/dev/null || true
