@@ -493,6 +493,18 @@ setup_test_zsh_env() {
   local history_seed="${2:-}"
 
   mkdir -p "$zdotdir"
+  # Keep the test shell hermetic.  A system zshrc (Ubuntu's, for one) runs
+  # compinit, which on a runner with group-writable directories in $fpath stops
+  # with an interactive prompt:
+  #
+  #   Ignore insecure directories and continue [y] or abort compinit [n]?
+  #
+  # The next character the test types is then eaten as the answer -- `cd ...`
+  # became `d ...` and `fc -ln 1` became `c -ln 1`. GLOBAL_RCS is unset here
+  # rather than in .zshrc because /etc/zsh/zshrc is read first.
+  cat >"$zdotdir/.zshenv" <<'ENVEOF'
+unsetopt GLOBAL_RCS
+ENVEOF
   # Deliberately no HISTFILE/SAVEHIST here.  The restored pane's wrapper
   # exports HISTFILE and loads the file itself, so the seed is read without
   # help -- while a SAVEHIST big enough to *write* would let the pre-save
@@ -2049,7 +2061,7 @@ test_three_window_mixed_restore_scenario() {
   # Wait for the listing itself rather than a fixed second: the save captures
   # the pane's visible text, so the output has to be on screen first.
   wait_for_pane_text "$window2_pane2" "$(basename "$file_gamma")" 60 0.25 \
-    || fail "window2 pane2 ls output did not appear before save (pane=[$(tmux capture-pane -p -S -20 -t "$window2_pane2" | tr '\n' '|')] dir=[$(ls -A "$dir_gamma" 2>&1 | tr '\n' ',')])"
+    || fail "window2 pane2 ls output did not appear before save"
 
   send_until_pane_command "$window3_pane1" "cd $(printf '%q' "$dir_delta") && tail -f $(printf '%q' "$file_delta")" tail \
     || fail "window3 pane1 did not start tail before save"
