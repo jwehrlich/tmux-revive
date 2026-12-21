@@ -46,6 +46,20 @@
   contents with a per-run salt, so stored state cannot be used to test guesses
   about what a pane contained. Nothing leaves the machine.
 
+### Interaction mode
+
+- **`Enter` now talks to the agent from inside the panel.** Keys are forwarded
+  to its pane and the output comes back in the preview, which polls at 0.12s
+  while interacting. The client never switches, so the agent stays put and the
+  list stays in view. `Ctrl-]` stops; everything else, including `Escape`,
+  `Tab`, `Ctrl-C` and the arrows, is passed through.
+- **`Ctrl+Enter` (or `o`) opens the agent's pane**, which is what `Enter` used
+  to do. A terminal sends plain CR for the chord, so the panel's server asks
+  tmux to report modified keys; the user's own tmux needs
+  `set -s extended-keys always` for it to survive, and `o` does the same job
+  without it. Mouse behaviour is unchanged -- a double click still opens the
+  pane.
+
 ### Mouse support
 
 - The wheel scrolls whichever side the pointer is over: the session list, or the
@@ -109,13 +123,14 @@
 
 ### Tests
 
-- `tests/agentmon.bats` (14 tests, wired into CI) covering detection including
+- `tests/agentmon.bats` (16 tests, wired into CI) covering detection including
   the wrapper-script and versioned-install layouts, the fixtures in
   `tests/fixtures/agent-screens/`, state inference, jump priority, mark
   round-trip, popup geometry and clamping, tmux centring versus an explicitly
   moved panel, state-file privacy, mouse hit-testing, the panel never becoming a
-  session on the user's server, and the panel's server not reading the user's
-  tmux config.
+  session on the user's server, the panel's server not reading the user's tmux
+  config, the key mapping used to forward keystrokes to an agent, and Ctrl+Enter
+  being recognised without swallowing a real Escape.
 
 ## 2026-05-12 — Shortcut Carousel
 

@@ -245,7 +245,8 @@ Inside the panel:
 | Key | Action |
 |-----|--------|
 | `j` / `k` / `Up` / `Down` | Select an agent |
-| `Enter` | Switch to that agent's real pane |
+| `Enter` | **Interact** with the agent from inside the panel |
+| `Ctrl+Enter` or `o` | Switch to that agent's real pane |
 | `/` | Filter by tool, project, path, location or state |
 | `PgUp` / `PgDn` | Scroll back through the preview's history |
 | `End` | Return to the live bottom |
@@ -266,11 +267,36 @@ move mode, `Shift`+arrows and `H` `J` `K` `L` nudge the panel directly.
 | Single click a session | Select it |
 | Double click a session | Open that agent's pane |
 
+Mouse behaviour is unchanged by interaction mode: a double click still opens the
+pane rather than starting a conversation.
+
 Each side scrolls independently, so you can scan the list without changing what
 the preview shows. This works whether or not tmux's own `mouse` option is on.
 
 The panel starts centred, and tmux does the centring itself so the status line
 cannot throw it off. Once you move it, it keeps the position you chose.
+
+### Interacting without leaving the panel
+
+`Enter` starts **interaction mode**: every key you type is forwarded to the
+selected agent and its output comes back in the preview, which polls faster
+while you are typing. Your client never moves, so the agent stays where it is
+and you keep the list in view.
+
+`Ctrl-]` stops interacting and returns to the list. It has to be a key no agent
+wants, since everything else — including `Escape`, `Tab`, `Ctrl-C` and the
+arrows — is passed through.
+
+`Ctrl+Enter` opens the agent's real pane instead. A terminal normally sends the
+same byte for `Enter` and `Ctrl+Enter`, so the panel asks tmux to report
+modified keys; for the chord to survive, **your own tmux** needs:
+
+```tmux
+set -s extended-keys always
+```
+
+Without it `Ctrl+Enter` simply arrives as `Enter`, which is why `o` does the
+same job and always works.
 
 Hiding the panel keeps its process running, so reopening is instant and your
 selection, filter and scroll position are preserved. While hidden it stops
