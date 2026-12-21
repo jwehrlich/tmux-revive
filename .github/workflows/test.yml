@@ -17,7 +17,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y tmux jq bats
+          sudo apt-get install -y tmux jq bats zsh expect
 
           # Install yq
           sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
@@ -36,6 +36,9 @@ jobs:
       - name: Verify dependencies
         run: |
           tmux -V
+          zsh --version
+          expect -v
+          python3 --version
           jq --version
           yq --version
           fzf --version
@@ -47,3 +50,9 @@ jobs:
 
       - name: Run template test suite
         run: bats tests/templates.bats
+
+      - name: Run startup prompt test suite
+        run: bats tests/startup_prompt.bats
+
+      - name: Run AI agent monitor test suite
+        run: bats tests/agentmon.bats

@@ -247,6 +247,25 @@ _run_apply() {
   [ "$new_sha" = "$remote_sha" ] || fail "HEAD should match origin/main"
 }
 
+@test "apply-updates tolerates unwritable runtime log" {
+  tmux new-session -d -s work
+  _push_remote_commit
+
+  runtime_dir="$(TMUX_REVIVE_STATE_ROOT="$TMUX_REVIVE_STATE_ROOT" \
+    bash -c 'source "'"$local_repo"'/lib/state-common.sh"; tmux_revive_runtime_dir')"
+  mkdir -p "$runtime_dir"
+  chmod a-w "$runtime_dir"
+
+  _run_apply
+
+  chmod u+w "$runtime_dir"
+  local remote_sha
+  remote_sha="$(git -C "$local_repo" rev-parse origin/main)"
+  local new_sha
+  new_sha="$(git -C "$local_repo" rev-parse HEAD)"
+  [ "$new_sha" = "$remote_sha" ] || fail "HEAD should match origin/main"
+}
+
 @test "apply-updates handles rebase conflict gracefully" {
   tmux new-session -d -s work
 

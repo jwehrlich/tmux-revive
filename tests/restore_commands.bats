@@ -216,7 +216,7 @@ EOF
 @test "restored nvim command not added to zsh history" {
   sample_dir="$(cd "$case_root" && pwd -P)"
   file_a="$sample_dir/file-a.txt"
-  nvim_socket="$case_root/headless-nvim.sock"
+  nvim_socket="$nvim_socket_dir/headless-nvim.sock"
   history_probe="$case_root/nvim-history-probe.txt"
   zdotdir="$case_root/zdotdir"
   save_test_shell_env
@@ -393,8 +393,13 @@ EOF
 
   printf 'after\n' >>"$approved_log"
   wait_for_pane_text "$restored_approved" "after" 60 0.25 || fail "approved auto-captured tail output did not resume after restore"
-  wait_for_pane_command "$restored_unapproved" zsh 60 0.25 || fail "unapproved pane did not return to zsh after restore"
-  wait_for_pane_command "$restored_blank" zsh 60 0.25 || fail "blank pane did not return to zsh after restore"
+  # No zsh environment is set up in this case, so the panes come back to
+  # whatever the login shell is -- bash on a CI runner.
+  expected_shell="$(basename "${SHELL:-/bin/sh}")"
+  wait_for_pane_command "$restored_unapproved" "$expected_shell" 60 0.25 \
+    || fail "unapproved pane did not return to the shell after restore"
+  wait_for_pane_command "$restored_blank" "$expected_shell" 60 0.25 \
+    || fail "blank pane did not return to the shell after restore"
 
   approved_capture="$(tmux capture-pane -p -S -60 -t "$restored_approved")"
   unapproved_capture="$(tmux capture-pane -p -S -60 -t "$restored_unapproved")"
@@ -404,9 +409,9 @@ EOF
 
   assert_contains "$approved_capture" "after" "approved auto-captured tail output after restore"
   assert_contains "$unapproved_capture" "sleep 1000" "unapproved running command preloaded exactly"
-  assert_eq "zsh" "$unapproved_current_command" "unapproved pane did not auto-run exact command"
+  assert_eq "$expected_shell" "$unapproved_current_command" "unapproved pane did not auto-run exact command"
   assert_contains "$blank_capture" "blank pane context" "blank pane transcript restored"
   assert_not_contains "$blank_capture" "sleep 1000" "blank pane does not inherit unapproved command"
   assert_not_contains "$blank_capture" "tail -f " "blank pane does not inherit approved command"
-  assert_eq "zsh" "$blank_current_command" "blank pane restored to shell"
+  assert_eq "$expected_shell" "$blank_current_command" "blank pane restored to shell"
 }

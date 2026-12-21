@@ -12,6 +12,7 @@ A tmux plugin for saving, restoring, and templating your tmux workspace. Survive
 - **Startup restore** — prompt or auto-restore when tmux starts
 - **Profiles** — named restore configurations for different workflows
 - **Export/Import** — portable snapshot and template bundles for sharing across machines
+- **AI agent panel** — movable floating panel listing every Claude Code / Codex / OpenCode / Copilot pane, with a live preview and jump-to-attention (opt-in)
 
 Restore is intentionally conservative — it does not try to blindly restart every process.
 
@@ -23,6 +24,7 @@ Restore is intentionally conservative — it does not try to blindly restart eve
 - [jq](https://github.com/jqlang/jq) — snapshot JSON processing
 - [yq](https://github.com/mikefarah/yq) — template YAML processing
 - (optional) [neovim](https://neovim.io/) — for nvim session restore
+- (optional) python 3.9+ with `curses` — only for the AI agent panel
 
 ## Installation
 
@@ -139,6 +141,13 @@ From manage mode:
 - `?`: show the manage menu
 - `q` or `Escape`: leave manage mode
 
+With the AI agent monitor enabled (off by default, see
+[AI Agent Panel](#ai-agent-panel)):
+- `a`: show/hide the floating AI agent panel
+- `A`: jump to the agent that needs attention
+- `M`: mark the current pane as an agent pane
+- `d`: remove the current pane's agent mark
+
 The fuzzy picker now shows:
 - current live session first
 - other live sessions next
@@ -201,6 +210,181 @@ instantly.
 - Set `@tmux-revive-shortcut-carousel-interval` (seconds, default `10`) to control the rotation speed
 - Use `pane-shortcut.sh --list` to see current shortcuts
 - Use `pane-shortcut.sh --clear <slot>` to remove a shortcut
+
+## AI Agent Panel
+
+A floating panel that shows every AI coding agent running in your tmux panes:
+the session list on the left, a live preview of the selected agent on the right.
+Press Enter to take over that agent's real pane.
+
+Supported: **Claude Code**, **OpenAI Codex CLI**, **OpenCode**, **GitHub Copilot
+CLI**. Agents are found by inspecting the foreground process in each pane — they
+are never started, restarted, or sent keystrokes.
+
+Off by default. To enable:
+
+```tmux
+set -g @tmux-revive-agent-monitor 'on'
+```
+
+It needs `python3` (3.9+, with the standard-library `curses` module). Without
+it, the rest of the plugin works exactly as before and the panel simply reports
+that it is unavailable.
+
+### Using it
+
+| From manage mode (`prefix + m`) | Action |
+|-----|--------|
+| `a` | Show the panel, or hide it if it is already up |
+| `A` | Jump straight to the agent that most needs attention |
+| `M` | Mark the current pane as an agent pane |
+| `d` | Remove the current pane's agent mark |
+
+Inside the panel:
+
+| Key | Action |
+|-----|--------|
+| `j` / `k` / `Up` / `Down` | Select an agent |
+| `Enter` | Switch to that agent's real pane |
+| `/` | Filter by tool, project, path, location or state |
+| `PgUp` / `PgDn` | Scroll back through the preview's history |
+| `End` | Return to the live bottom |
+| `m` | Enter move mode |
+| `q` / `Esc` | Hide the panel (it stays warm) |
+| `Q` | Stop the panel process entirely |
+
+In move mode the plain arrow keys (or `h` `j` `k` `l`) move the panel, `-` and
+`=` resize it, `0` re-centres it, and `Enter` or `Esc` leaves move mode. Outside
+move mode, `Shift`+arrows and `H` `J` `K` `L` nudge the panel directly.
+
+### Mouse
+
+| Action | Effect |
+|---|---|
+| Wheel over the session list | Scroll the list, leaving the selection alone |
+| Wheel over the preview | Scroll that agent's output history |
+| Single click a session | Select it |
+| Double click a session | Open that agent's pane |
+
+Each side scrolls independently, so you can scan the list without changing what
+the preview shows. This works whether or not tmux's own `mouse` option is on.
+
+The panel starts centred, and tmux does the centring itself so the status line
+cannot throw it off. Once you move it, it keeps the position you chose.
+
+Hiding the panel keeps its process running, so reopening is instant and your
+selection, filter and scroll position are preserved. While hidden it stops
+querying tmux altogether, so an idle panel costs nothing. Moving the panel also
+preserves all of that — see [the spec](docs/agent-monitor-spec.md#6a-the-floating-panel-how-movable-works)
+for why moving requires reopening the popup at all.
+
+The panel remembers where you left it, per tmux server.
+
+### States
+
+Each row shows an observed state, not an authoritative one:
+
+| Glyph | State | Meaning |
+|---|---|---|
+| `?` | Needs input | An approval or confirmation prompt is on screen |
+| `!` | Error | The screen shows an error, failure or traceback |
+| `×` | Exited | The pane or the agent is gone |
+| `✓` | Completed | The agent reported it finished, with no output since |
+| `▶` | Running | Output changed recently |
+| `○` | Idle | No output for a while |
+| `·` | Unknown | Not enough observed yet to say |
+
+Rows sort attention-first by default, oldest wait first within a group. Set
+`@tmux-revive-agent-sort 'location'` to sort by session/window/pane instead.
+
+These are heuristics over terminal output: an agent thinking silently can look
+Idle, and a spinner can look Running. `prefix + m A` uses the same ordering.
+
+### When an agent is not detected
+
+Agents are found by walking the pane's process tree. As well as plain
+executable names, this recognises the two layouts the official installers
+produce:
+
+- **wrapper scripts** — `bash ~/.local/bin/claude`, where the script path is
+  the only clue (only `argv[1]` is inspected, never prompt text);
+- **versioned native installs** — `~/.local/share/claude/versions/2.1.274`,
+  where the process is named after its *version* and mentions no tool name at
+  all.
+
+Node and Bun launchers are matched against the known package paths. If an agent
+still does not appear, mark its pane with `prefix + m M` — a marked pane always
+shows up, recognised or not. `prefix + m d` removes the mark.
+
+### Configuration
+
+```tmux
+set -g @tmux-revive-agent-monitor 'off'           # master switch
+set -g @tmux-revive-agent-panel-width '90%'       # cells or a percentage
+set -g @tmux-revive-agent-panel-height '80%'
+set -g @tmux-revive-agent-panel-x 'C'             # cells, a percentage, or C to centre
+set -g @tmux-revive-agent-panel-y 'C'
+set -g @tmux-revive-agent-sort 'attention'        # or 'location'
+set -g @tmux-revive-agent-python ''               # override the interpreter
+set -g @tmux-revive-agent-panel-session '_revive_agent_inbox'
+
+set -g @tmux-revive-agent-panel-key 'a'           # keys inside manage mode
+set -g @tmux-revive-agent-jump-key 'A'
+set -g @tmux-revive-agent-mark-key 'M'
+set -g @tmux-revive-agent-unmark-key 'd'
+```
+
+### Privacy
+
+Pane contents are read to infer state and draw the preview, then discarded. No
+terminal text, scrollback or prompt is written to disk: `state.json` holds only
+derived state and tmux/process identity. Activity detection uses a hash salted
+per run, so the stored state cannot be used to test guesses about pane
+contents. Nothing leaves the machine.
+
+The preview shows whatever the agent has on screen, so treat the panel like the
+terminals it mirrors.
+
+### How it is built
+
+The panel is a tmux popup attached to a session (`_revive_agent_inbox`) that
+holds the UI process. **That session lives on its own tmux server**, not yours,
+so it never appears in `tmux ls`, `tmux a` can never land on it, and it is never
+saved or restored. Its socket sits next to tmux's own, as
+`revive-agent-<server>.sock`.
+
+Runtime state lives in `runtime/<socket>/agentmon/` under your data directory:
+`state.json`, `agent-pane-marks.json`, `panel.json` and `agent.log` (which
+captures the UI's stderr — check it first if the panel misbehaves).
+
+### Troubleshooting
+
+- **"agent panel needs python3"** — install python 3.9+ or point
+  `@tmux-revive-agent-python` at an interpreter.
+- **Nothing happens on `prefix + m a`** — the monitor is off by default; set
+  `@tmux-revive-agent-monitor 'on'` and reload tmux.
+- **An agent is missing** — mark its pane with `prefix + m M`.
+- **A plain shell is listed** — it was marked; clear it with `prefix + m d`.
+- **"Agent ended or changed"** — the pane was reused by something else between
+  the scan and your Enter; the switch is refused rather than dropping you
+  somewhere unrelated.
+- **The panel will not open** — read `runtime/<socket>/agentmon/agent.log`.
+- **`tmux a` opens the panel** — that was a bug in the first version, which put
+  the UI session on your own server. Stop the panel once with `--kill` above and
+  reopen it; the stale session is removed automatically.
+- **An agent is listed but `Enter` seems to do nothing** — check you are not
+  already looking at that pane; otherwise the footer shows why the switch was
+  refused.
+- **After updating tmux-revive** the panel keeps running the old UI until you
+  stop it, because the process is deliberately long-lived. Press `Q` in the
+  panel, or:
+
+  ```sh
+  ~/.tmux/plugins/tmux-revive/agent/agent-panel.sh --kill
+  ```
+
+  The panel is on its own tmux server, so plain `tmux kill-session` will not
+  find it — use `--kill` above, which also clears the socket.
 
 ## Save / Restore / Resume
 

@@ -1,0 +1,4 @@
+❯ explain this stack trace
+
+Error: authentication failed (401)
+Check that your token is still valid.

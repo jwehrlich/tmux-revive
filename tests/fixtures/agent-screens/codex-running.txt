@@ -1,0 +1,6 @@
+❯ run the test suite
+
+● Working on it
+  Reading tests/test_pipeline.py
+  Running pytest -q
+  ........................

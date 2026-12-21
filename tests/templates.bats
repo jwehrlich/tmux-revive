@@ -271,10 +271,14 @@ YAML
   assert_eq "code" "$window_name" "window name"
 
   # Verify pane cwd (wait for shell to finish cd'ing after .zshrc sourcing)
-  wait_for_pane_path "mywork:code" "/private/tmp" || {
+  # Resolve /tmp the way the system does: on macOS it is a symlink to
+  # /private/tmp, which is what tmux reports, and on Linux it is just /tmp.
+  local expected_tmp
+  expected_tmp="$(cd /tmp && pwd -P)"
+  wait_for_pane_path "mywork:code" "$expected_tmp" || {
     local pane_path
     pane_path="$(tmux display-message -p -t mywork:code '#{pane_current_path}')"
-    fail "pane cwd: expected [/private/tmp], got [$pane_path]"
+    fail "pane cwd: expected [$expected_tmp], got [$pane_path]"
   }
 }
 
@@ -640,10 +644,13 @@ YAML
   wait_for_session overwork || fail "overwork not created"
 
   # Wait for shell to finish cd'ing (macOS: /var/tmp → /private/var/tmp)
-  wait_for_pane_path "overwork:main" "/private/var/tmp" || {
+  # Resolve /var/tmp the way the system does (macOS reports /private/var/tmp).
+  local expected_var_tmp
+  expected_var_tmp="$(cd /var/tmp && pwd -P)"
+  wait_for_pane_path "overwork:main" "$expected_var_tmp" || {
     local pane_path
     pane_path="$(tmux display-message -p -t overwork:main '#{pane_current_path}')"
-    fail "override applied cwd: expected [/private/var/tmp], got [$pane_path]"
+    fail "override applied cwd: expected [$expected_var_tmp], got [$pane_path]"
   }
 }
 
@@ -1037,9 +1044,14 @@ YAML
 
   # Create a fake editor script that makes a change
   local fake_editor="$case_root/bin/fake-editor"
+  # Write via a temporary file rather than sed -i: BSD sed requires an explicit
+  # empty suffix ("sed -i ''") while GNU sed reads that empty argument as the
+  # script and then treats the real script as a filename.
   cat >"$fake_editor" <<'SH'
 #!/usr/bin/env bash
-sed -i '' 's/work/edited/' "$1"
+set -euo pipefail
+sed 's/work/edited/' "$1" >"$1.edited"
+mv "$1.edited" "$1"
 SH
   chmod +x "$fake_editor"
 
@@ -1451,10 +1463,13 @@ YAML
 
   wait_for_session tplvarwork || fail "tplvarwork not created"
 
-  wait_for_pane_path "tplvarwork:main" "/private/tmp" || {
+  # As above: resolve /tmp the way the system does.
+  local expected_tmp
+  expected_tmp="$(cd /tmp && pwd -P)"
+  wait_for_pane_path "tplvarwork:main" "$expected_tmp" || {
     local pane_path
     pane_path="$(tmux display-message -p -t tplvarwork:main '#{pane_current_path}')"
-    fail "TPL var cwd: expected [/private/tmp], got [$pane_path]"
+    fail "TPL var cwd: expected [$expected_tmp], got [$pane_path]"
   }
 }
 

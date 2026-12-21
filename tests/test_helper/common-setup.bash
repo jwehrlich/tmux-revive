@@ -56,6 +56,12 @@ _setup_case() {
 
   case_root="$test_base/$name"
 
+  # nvim --listen sockets need a short path: a unix socket address is capped
+  # around 108 bytes and nvim 0.13 rejects anything longer outright, where
+  # older versions accepted it.  Keep them out of the case directory.
+  [ -n "${nvim_socket_dir:-}" ] && rm -rf "$nvim_socket_dir"
+  nvim_socket_dir="$(mktemp -d "${TMUX_TMPDIR:-/tmp}/rvnv.XXXXXX")"
+
   "$real_tmux" -L "$socket_name" kill-server >/dev/null 2>&1 || true
 
   if command -v pgrep >/dev/null 2>&1; then
