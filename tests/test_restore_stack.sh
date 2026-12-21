@@ -1853,7 +1853,8 @@ test_restored_autorun_command_not_added_to_zsh_history() {
   history_contents="$(cat "$history_probe")"
   assert_contains "$history_contents" "echo seeded-history" \
     "seeded zsh history remains available after interrupt (probe=[$history_contents])"
-  assert_not_contains "$history_contents" "tail -f $log_path" "restore auto-run command not added to zsh history"
+  assert_not_contains "$history_contents" "tail -f $log_path" \
+    "restore auto-run command not added to zsh history (probe=[$(printf '%s' "$history_contents" | tr '\n' '|')])"
 
   restore_test_shell_env
   pass "restored-autorun-command-not-added-to-zsh-history"
