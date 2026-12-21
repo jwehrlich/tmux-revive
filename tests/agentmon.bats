@@ -225,27 +225,10 @@ PY
   w="$(jq -r '.w' "$panel_json")"; h="$(jq -r '.h' "$panel_json")"
   x="$(jq -r '.x' "$panel_json")"; y="$(jq -r '.y' "$panel_json")"
   [ "$w" -ge 57 ] || fail "width $w is below the usable minimum"
-  [ "$h" -ge 16 ] || fail "height $h is below the usable minimum"
+  [ "$h" -ge 14 ] || fail "height $h is below the usable minimum"
   [ $(( x + w )) -le 200 ] || fail "panel runs off the right edge ($x + $w)"
   [ $(( y + h )) -le 60 ] || fail "panel runs off the bottom edge ($y + $h)"
   [ "$x" -ge 0 ] && [ "$y" -ge 0 ] || fail "panel placed at a negative offset"
-}
-
-@test "snapshots exclude the hidden agent panel session" {
-  tmux new-session -d -s work
-  tmux set-option -g @tmux-revive-agent-monitor on
-  tmux new-session -d -s _revive_agent_inbox
-
-  run "$save_state" --reason test
-  [ "$status" -eq 0 ] || fail "save failed: $output"
-
-  local manifest names
-  manifest="$(find "$TMUX_REVIVE_STATE_ROOT/snapshots" -name manifest.json | head -n 1)"
-  [ -n "$manifest" ] || fail "no manifest was written"
-  names="$(jq -r '[.sessions[].tmux_session_name] | join(",")' "$manifest")"
-  assert_contains "$names" "work" "real sessions are still saved"
-  assert_not_contains "$names" "_revive_agent_inbox" \
-    "the panel's hidden session is not snapshotted"
 }
 
 @test "detects wrapper scripts and versioned native installs" {
@@ -315,50 +298,6 @@ PY
   assert_not_contains "$popup" "-x C" "a moved panel is placed by coordinate"
 }
 
-@test "the restore prompt does not open on the agent panel's client" {
-  tmux new-session -d -s work
-  tmux set-option -g @tmux-revive-agent-monitor on
-  tmux new-session -d -s _revive_agent_inbox
-  # Pretend the attaching client belongs to the panel session, which is what
-  # the popup's own attach looks like to the client-attached hook.
-  cat >"$case_root/bin/tmux" <<EOF
-#!/usr/bin/env bash
-if [ "\${1:-}" = "display-message" ] && [ "\${4:-}" = "panel-client" ]; then
-  printf '_revive_agent_inbox\n'
-  exit 0
-fi
-exec "$real_tmux" -f /dev/null -L "$socket_name" "\$@"
-EOF
-  chmod +x "$case_root/bin/tmux"
-
-  run "$startup_restore" panel-client
-  [ "$status" -eq 0 ] || fail "startup check failed: $output"
-  [ ! -s "$TMUX_TEST_DISPLAY_POPUP_LOG" ] || \
-    fail "restore prompt opened over the agent panel: $(cat "$TMUX_TEST_DISPLAY_POPUP_LOG")"
-}
-
-@test "the panel session carries no status line of its own" {
-  tmux new-session -d -s work -x 200 -y 60
-  tmux set-option -g status on
-  tmux set-option -g @tmux-revive-agent-monitor on
-
-  run "$agent_panel" --open --client fake-client
-
-  # Session options must be targeted by session id: set-option and show-options
-  # reject tmux's "=" exact-match prefix, so "=name" fails with "no such
-  # session".  When that failure was discarded the panel kept the global status
-  # line inside the popup and lost a row of the UI to it.
-  local sid
-  sid="$(_panel_tmux list-sessions -F '#{session_id} #{session_name}' \
-    | awk '$2 == "_revive_agent_inbox" { print $1 }')"
-  [ -n "$sid" ] || fail "the hidden panel session was not created"
-
-  assert_eq "off" "$(_panel_tmux show-options -t "$sid" -v status)" \
-    "the panel hides the status line even though the global default is on"
-  assert_eq "None" "$(_panel_tmux show-options -t "$sid" -v prefix)" \
-    "keys typed in the panel reach the UI rather than tmux"
-}
-
 @test "the panel never becomes a session on the user's server" {
   tmux new-session -d -s work -x 200 -y 60
   tmux set-option -g @tmux-revive-agent-monitor on
@@ -381,31 +320,6 @@ EOF
   local psock
   psock="$(_panel_socket)"
   [ "${#psock}" -le 100 ] || fail "panel socket path is too long: ${#psock}"
-}
-
-@test "a panel session left on the user's server by an older version is removed" {
-  tmux new-session -d -s work -x 200 -y 60
-  tmux set-option -g @tmux-revive-agent-monitor on
-  # Older versions put the UI on the user's own server.  Imitate one, including
-  # the command it ran, since that is how it is told apart from a user session
-  # that merely shares the name.
-  tmux new-session -d -s _revive_agent_inbox "sh -c 'echo agent-inbox.py; sleep 60'"
-
-  run "$agent_panel" --open --client fake-client
-
-  assert_not_contains "$(tmux list-sessions -F '#{session_name}' | tr '\n' ' ')" \
-    "_revive_agent_inbox" "the stale same-server session is cleaned up"
-}
-
-@test "a user session that merely shares the panel name is left alone" {
-  tmux new-session -d -s work -x 200 -y 60
-  tmux set-option -g @tmux-revive-agent-monitor on
-  tmux new-session -d -s _revive_agent_inbox
-
-  run "$agent_panel" --open --client fake-client
-
-  assert_contains "$(tmux list-sessions -F '#{session_name}' | tr '\n' ' ')" \
-    "_revive_agent_inbox" "a session that is not our UI is not killed"
 }
 
 @test "mouse hit-testing maps screen rows to sidebar entries" {
@@ -437,4 +351,29 @@ for top in (0, 3, 17):
 print('ok')
 PY
   [ "$status" -eq 0 ] || fail "hit-testing mismatch: $output"
+}
+
+@test "the panel's own server does not load the user's tmux config" {
+  tmux new-session -d -s work -x 200 -y 60
+  tmux set-option -g status on
+  tmux set-option -g @tmux-revive-agent-monitor on
+
+  run "$agent_panel" --open --client fake-client
+
+  # Without -f, the panel's new server reads ~/.tmux.conf, loads the user's
+  # plugin manager and re-runs tmux-revive *inside the panel* -- leaving an
+  # autosave timer, a stream of empty snapshots and an update checker running
+  # against a server that holds nothing but the UI.
+  local opts hooks
+  opts="$(_panel_tmux show-options -g 2>/dev/null | grep -c '@tmux-revive\|@plugin' || true)"
+  hooks="$(_panel_tmux show-hooks -g 2>/dev/null | grep -ci revive || true)"
+  assert_eq "0" "$opts" "no tmux-revive options leak into the panel's server"
+  assert_eq "0" "$hooks" "no tmux-revive hooks leak into the panel's server"
+
+  # panel.conf supplies these, so they apply from the first frame drawn --
+  # there is no window in which the panel is painted with a status line.
+  assert_eq "off" "$(_panel_tmux show-options -gv status)" \
+    "the panel hides the status line even though the user's default is on"
+  assert_eq "None" "$(_panel_tmux show-options -gv prefix)" \
+    "keys typed in the panel reach the UI rather than tmux"
 }

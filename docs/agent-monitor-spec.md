@@ -51,8 +51,8 @@ conservative restore model.
 - **Agent panel** — the floating split-view UI: a popup attached to a hidden
   session that runs the UI process (§6a). Launched from manage mode; Enter on a
   row switches to that agent's pane. This is the MVP interface.
-- **Panel session** — the hidden session hosting the panel process. Not an agent
-  pane: excluded from discovery and from snapshots.
+- **Panel session** — the session hosting the panel process, on its own tmux
+  server (§6a). Not an agent pane, and invisible to the user's server.
 - **Agent monitor pane** — a dedicated *ordinary* pane showing the dashboard,
   for users who want it docked rather than floating. Deferred (§14, M3). Pane
   title `tmux-revive-agent-monitor`.
@@ -184,7 +184,7 @@ The panel is therefore two parts:
    `$TMUX` must be unset or tmux refuses to nest the attach.
 
 Moving or resizing closes the popup and opens a new one at new coordinates.
-Because the UI lives in the hidden session, **the process is untouched by a
+Because the UI lives in the panel session, **the process is untouched by a
 move** — nothing is rescanned and nothing is lost.
 
 Ownership is deliberately single-threaded: the process that ran `--open` blocks
@@ -213,35 +213,39 @@ Consequences worth knowing:
   too long`. The path falls back to a digest of the key if it would still be too
   long.
 
-  This also turns the snapshot exclusion and the `client-attached` guard from
-  load-bearing into defence in depth — the main server never sees the session or
-  its client. Both are kept, to cover a session left behind by an older version,
-  which `migrate_legacy_panel_session` removes on the next open (only when it
-  really is the UI, and not a user session that happens to share the name).
-- A popup costs 2 cells of border each way, so the minimum geometry is 57x16
-  for the UI's 55x12 interior (a row of margin beyond the strict minimum). The
-  "panel too small" screen still accepts the keys that make it bigger, so it is
-  never a dead end.
-- The panel session sets `status off` and `prefix None`: it is chrome-free, and
-  every key typed in the popup belongs to the UI rather than to tmux.
+  The main server therefore never sees the session or its client, which is why
+  `save-state.sh` and `maybe-show-startup-popup.sh` carry no agent-specific
+  code: earlier revisions of this branch excluded the panel session by name in
+  both, and once the panel moved servers those guards could no longer match
+  anything except a user session that happened to share the name.
 
-  **Session options must be targeted by session id.** `set-option` and
-  `show-options` do *not* accept tmux's `=` exact-match prefix, although
+  **The panel's server must not read `~/.tmux.conf.`** It is started with
+  `-f agent/panel.conf`. Without that it loads the user's plugin manager, which
+  re-runs this plugin *inside the panel's own server*: measured on a real
+  launch, 578 `tmux` exec calls, an autosave timer ticking every three minutes,
+  a stream of snapshots with `"sessions": 0`, and the update checker — all
+  against a server that holds nothing but the UI. `panel.conf` also supplies
+  `status off` and `prefix None`, so there is no frame in which the panel is
+  drawn with a status line. A server started before `panel.conf` existed is
+  detected (it has this plugin's options set) and restarted sandboxed.
+- A popup costs 2 cells of border each way, so the minimum geometry is 57x14
+  for the UI's 55x12 interior. The "panel too small" screen still accepts the
+  keys that make it bigger, so it is never a dead end.
+- Worth knowing if you ever do target the panel session directly: `set-option`
+  and `show-options` do *not* accept tmux's `=` exact-match prefix, although
   `has-session`, `list-clients`, `list-panes`, `kill-session` and `attach` all
-  do. `set-option -t "=_revive_agent_inbox" status off` therefore fails with
-  `no such session`, and with the error discarded it failed silently — leaving
-  the global status line drawn inside the popup and eating a row of the UI.
-  `ensure_panel` captures the id from `new-session -P -F '#{session_id}'` and
-  targets that; failures are logged rather than swallowed.
+  do, so `set-option -t "=_revive_agent_inbox" …` fails with `no such session`.
+  `panel.conf` avoids the problem entirely by setting server options at
+  start-up instead.
 - **Centring is tmux's job, not ours.** While the panel has not been moved,
   `display-popup` is given `-x C -y C`; computing the centre from
   `#{client_height}` has to reason about the status line and was visibly off.
   `panel.json` records `centered`, and the first move switches to explicit
   coordinates (seeded from the computed centre).
-- Attaching the popup's client fires `client-attached`, which is also what
-  triggers tmux-revive's startup restore prompt. `maybe-show-startup-popup.sh`
-  returns early for a client whose session is the panel session, or the prompt
-  would open on top of the panel.
+- Attaching the popup's client fires `client-attached`, which is what triggers
+  tmux-revive's startup restore prompt — but on the panel's own server, which
+  `panel.conf` leaves without hooks. That is why the prompt no longer opens on
+  top of the panel and why `maybe-show-startup-popup.sh` needs no guard.
 
 ## 6. MVP definition (build target)
 
@@ -261,10 +265,11 @@ Success when:
 ```
 agent/agent-common.sh       # runtime dir = $(tmux_revive_runtime_dir)/agentmon,
                             #   options, python resolution, pane validation, log
-agent/agent-panel.sh        # floating panel lifecycle: hidden session, popup,
+agent/agent-panel.sh        # floating panel lifecycle: panel server, popup,
                             #   geometry maths, move/resize/centre, kill (§6a)
+agent/panel.conf            # the panel server's entire configuration (§6a)
 agent/agent-inbox.py        # detection, state inference, state.json, and the
-                            #   split-view UI (--panel/--tui/--list/--scan/--jump)
+                            #   split-view UI (--panel/--list/--scan/--jump)
 agent/agent-scan.sh         # refresh state.json only, no UI
 agent/agent-jump.sh         # jump to the agent most in need of attention
 agent/agent-mark-pane.sh    # write agent-pane-marks.json
@@ -582,9 +587,13 @@ salt or change counter to avoid comparison-oracle leakage (review G).
 ## 14. Post-MVP milestones
 
 Delivered in the MVP beyond the original plan: the floating split-view panel
-(§6a), `opencode` detection, rich state inference, jump-to-attention, and
-snapshot exclusion of the panel session (a gated name check in the
-`list-sessions` loop of `save-state.sh`, not a post-save hook — review B).
+(§6a), `opencode` detection including the wrapper-script and versioned-install
+layouts, rich state inference, jump-to-attention, and mouse support.
+
+Note that review B's concern — how to annotate snapshots without consuming the
+user's post-save hook — never had to be answered: the panel's own tmux server
+means `save-state.sh` has no agent-specific code at all. Snapshot annotation
+(M6) will still need it.
 
 - **M3 Persistent monitor pane** (`g`/`G`) — open/focus or convert an idle shell
   pane (`tmux_revive_command_is_shell` guard); title `tmux-revive-agent-monitor`;
@@ -607,21 +616,26 @@ snapshot exclusion of the panel session (a gated name check in the
 
 ## 15. Testing
 
-`tests/agentmon.bats` (9 tests, wired into CI) covers:
+`tests/agentmon.bats` (14 tests, wired into CI) covers:
 
 - the monitor being off until enabled;
 - state inference against the screen fixtures, both quiet and busy, plus the
   single-sample and no-process cases;
 - jump priority ordering and the oldest-activity tie-break;
-- detection of `claude` and `opencode` panes while ignoring plain shells;
+- detection of `claude` and `opencode` panes while ignoring plain shells, and
+  the wrapper-script and versioned-install layouts with their negative cases;
 - `state.json` written to the per-server runtime dir, versioned, and containing
   no captured screen text;
 - manual mark/unmark round-trip, including a marked shell appearing and then
   disappearing again;
-- the popup being opened at the configured geometry and attaching to the hidden
+- the popup being opened at the configured geometry and attaching to the panel
   session rather than rerunning the UI;
 - geometry clamped to the terminal and to the usable minimum;
-- snapshots excluding the hidden panel session.
+- tmux centring an unmoved panel versus explicit coordinates once it is moved;
+- mouse hit-testing, including that every drawn row maps back to itself;
+- the panel never becoming a session on the user's server, and the socket
+  staying inside the length a unix socket allows;
+- the panel's server carrying none of the user's config, options or hooks.
 
 Fixtures: `tests/fixtures/agent-screens/{claude-needs-input,codex-running,opencode-completed,copilot-error,quiet-shell}.txt`.
 
@@ -632,8 +646,8 @@ not detected (and some `coreutils` builds refuse to run under another name).
 Not covered by bats, because it needs a real attached client and a real popup:
 moving/resizing the live panel, the warm-process-across-moves guarantee, and
 Enter actually switching the client. Those were verified manually against a
-pty-attached tmux server (17 checks) and should be re-run after changes to
-`agent-panel.sh`.
+pty-attached tmux server (17 move/resize checks, 7 mouse checks, 10 panel-server
+isolation checks) and should be re-run after changes to `agent-panel.sh`.
 
 Fail gracefully when: tmux not running, no agents, pane vanishes mid-scan, agent
 exits mid-scan, git fails, ps output differs by OS, runtime JSON corrupt,

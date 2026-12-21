@@ -39,18 +39,6 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TMUX_REVIVE_SCRIPT_DIR="$script_dir"
 # shellcheck source=lib/state-common.sh
 source "$script_dir/lib/state-common.sh"
-
-# The AI agent panel attaches a client to its own hidden session, which fires
-# client-attached just like a real attach.  Opening the restore prompt there
-# would cover the panel (and offer to restore a session the user never opened),
-# so bail out for that client.
-_agent_panel_session="$(tmux_revive_get_global_option '@tmux-revive-agent-panel-session' '_revive_agent_inbox')"
-if [ -n "$_agent_panel_session" ] && [ -n "$client_tty" ]; then
-  _client_session="$(tmux display-message -p -c "$client_tty" '#{client_session}' 2>/dev/null || printf '')"
-  if [ "$_client_session" = "$_agent_panel_session" ]; then
-    exit 0
-  fi
-fi
 profile_path="$(tmux_revive_profile_path "" 2>/dev/null || true)"
 include_archived="false"
 if [ -n "$profile_path" ] && [ "$(tmux_revive_profile_read_bool "$profile_path" "include_archived" "false")" = "true" ]; then

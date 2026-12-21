@@ -24,12 +24,15 @@ fi
 # Runtime paths (per tmux server)
 # ---------------------------------------------------------------------------
 
+# Memoised: resolving this walks tmux_revive_runtime_dir -> socket_key, which
+# can fork tmux and tr, and agent-panel.sh asks for it five or six times per
+# run (once per *_path helper call).
+_tmux_revive_agent_runtime_dir=""
 tmux_revive_agent_runtime_dir() {
-  printf '%s/agentmon\n' "$(tmux_revive_runtime_dir)"
-}
-
-tmux_revive_agent_state_path() {
-  printf '%s/state.json\n' "$(tmux_revive_agent_runtime_dir)"
+  if [ -z "$_tmux_revive_agent_runtime_dir" ]; then
+    _tmux_revive_agent_runtime_dir="$(tmux_revive_runtime_dir)/agentmon"
+  fi
+  printf '%s\n' "$_tmux_revive_agent_runtime_dir"
 }
 
 tmux_revive_agent_marks_path() {
@@ -40,34 +43,53 @@ tmux_revive_agent_panel_path() {
   printf '%s/panel.json\n' "$(tmux_revive_agent_runtime_dir)"
 }
 
+tmux_revive_agent_request_path() {
+  printf '%s/panel-request.json\n' "$(tmux_revive_agent_runtime_dir)"
+}
+
 # The panel's UI session lives on its own tmux server, so it never shows up in
 # the user's session list and a target-less `tmux attach` can never land on it.
 # One socket per main server, kept alongside tmux's own sockets rather than in
 # the runtime directory: a unix socket path is limited to about 108 bytes, and
 # a data directory nested a few levels deep blows straight past that.
+# Memoised for the same reason, and because it forks id(1) and mkdir(1):
+# panel_tmux asks for it on every tmux call it makes.
+_tmux_revive_agent_panel_socket=""
 tmux_revive_agent_panel_socket() {
   local dir key path
-  dir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
-  key="$(tmux_revive_socket_key)"
-  path="$dir/revive-agent-$key.sock"
-  if [ "${#path}" -gt 100 ]; then
-    key="$(printf '%s' "$key" | cksum | cut -d' ' -f1)"
+  if [ -z "$_tmux_revive_agent_panel_socket" ]; then
+    dir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
+    key="$(tmux_revive_socket_key)"
     path="$dir/revive-agent-$key.sock"
+    if [ "${#path}" -gt 100 ]; then
+      key="$(printf '%s' "$key" | cksum | cut -d' ' -f1)"
+      path="$dir/revive-agent-$key.sock"
+    fi
+    mkdir -p "$dir" 2>/dev/null || true
+    _tmux_revive_agent_panel_socket="$path"
   fi
-  mkdir -p "$dir" 2>/dev/null || true
-  printf '%s\n' "$path"
+  printf '%s\n' "$_tmux_revive_agent_panel_socket"
 }
 
 tmux_revive_agent_log_path() {
   printf '%s/agent.log\n' "$(tmux_revive_agent_runtime_dir)"
 }
 
+# Deliberately fork-free: this is called from the interactive move path, and
+# date/dirname/wc per line added up to ~15ms a call.
 tmux_revive_agent_log() {
   local log_path
   log_path="$(tmux_revive_agent_log_path)"
-  mkdir -p "$(dirname "$log_path")" 2>/dev/null || return 0
+  # ${var%/*} rather than dirname: bash 4.0 is the floor here, so printf's
+  # %(...)T is not available for the timestamp, but a fork for dirname is easy
+  # to avoid.
+  mkdir -p "${log_path%/*}" 2>/dev/null || return 0
   printf '[%s] %s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$*" >>"$log_path" 2>/dev/null || true
-  tmux_revive_truncate_log "$log_path" 200
+  # Trim by size rather than counting lines on every write; 200 lines of this
+  # log is on the order of 16KB.
+  if [ -n "$(find "$log_path" -size +32k -print -quit 2>/dev/null)" ]; then
+    tmux_revive_truncate_log "$log_path" 200
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -77,6 +99,43 @@ tmux_revive_agent_log() {
 tmux_revive_agent_enabled() {
   tmux_revive_option_enabled \
     "$(tmux_revive_get_global_option '@tmux-revive-agent-monitor' 'off')"
+}
+
+# Same guard, same message, in every interactive entry point.  agent-scan.sh
+# deliberately does not use this: a background scan should stay silent.
+# Every pre-existing script in the repo guards display-message; a failing one
+# (no client attached, or the client already gone) would otherwise become the
+# script's exit status.
+tmux_revive_agent_message() {
+  tmux display-message "tmux-revive: $*" 2>/dev/null || true
+}
+
+tmux_revive_agent_require_enabled() {
+  tmux_revive_agent_enabled && return 0
+  tmux display-message \
+    "tmux-revive: set @tmux-revive-agent-monitor 'on' to use the ${1:-agent monitor}" \
+    2>/dev/null || true
+  return 1
+}
+
+# Read and write the manual marks file, on the model of pane-shortcut.sh's
+# read_shortcuts/write_shortcuts: a missing or corrupt file reads as empty
+# rather than failing the command.
+tmux_revive_agent_read_marks() {
+  local path
+  path="$(tmux_revive_agent_marks_path)"
+  if [ -f "$path" ]; then
+    jq '.' "$path" 2>/dev/null || printf '{}\n'
+  else
+    printf '{}\n'
+  fi
+}
+
+tmux_revive_agent_write_marks() {
+  local path
+  path="$(tmux_revive_agent_marks_path)"
+  mkdir -p "${path%/*}"
+  jq '.' | tmux_revive_write_json_file "$path"
 }
 
 # Name of the hidden session that hosts the floating panel process.  Excluded

@@ -44,31 +44,39 @@ tmux set-option -gq "@tmux-revive-retention-auto-age-days" \
 tmux set-option -gq "@tmux-revive-retention-manual-age-days" \
   "$(get_tmux_option "@tmux-revive-retention-manual-age-days" "90")"
 
-# AI agent monitor (off by default; the panel UI additionally needs python3)
+# AI agent monitor (off by default; the panel UI additionally needs python3).
+# Everything below the enabled check is skipped in the default configuration:
+# publishing the defaults costs a tmux round-trip per option, and the agent
+# scripts apply the same defaults themselves when the option is unset.
 agent_monitor="$(get_tmux_option "@tmux-revive-agent-monitor" "off")"
-tmux set-option -gq "@tmux-revive-agent-monitor" "$agent_monitor"
-tmux set-option -gq "@tmux-revive-agent-panel-session" \
-  "$(get_tmux_option "@tmux-revive-agent-panel-session" "_revive_agent_inbox")"
-tmux set-option -gq "@tmux-revive-agent-panel-width" \
-  "$(get_tmux_option "@tmux-revive-agent-panel-width" "90%")"
-tmux set-option -gq "@tmux-revive-agent-panel-height" \
-  "$(get_tmux_option "@tmux-revive-agent-panel-height" "80%")"
-tmux set-option -gq "@tmux-revive-agent-panel-x" \
-  "$(get_tmux_option "@tmux-revive-agent-panel-x" "C")"
-tmux set-option -gq "@tmux-revive-agent-panel-y" \
-  "$(get_tmux_option "@tmux-revive-agent-panel-y" "C")"
-tmux set-option -gq "@tmux-revive-agent-sort" \
-  "$(get_tmux_option "@tmux-revive-agent-sort" "attention")"
+if tmux_revive_option_enabled "$agent_monitor"; then
+  agent_monitor_enabled=1
+else
+  agent_monitor_enabled=0
+fi
 
-agent_panel_key="$(get_tmux_option "@tmux-revive-agent-panel-key" "a")"
-agent_jump_key="$(get_tmux_option "@tmux-revive-agent-jump-key" "A")"
-agent_mark_key="$(get_tmux_option "@tmux-revive-agent-mark-key" "M")"
-agent_unmark_key="$(get_tmux_option "@tmux-revive-agent-unmark-key" "d")"
+if [ "$agent_monitor_enabled" = "1" ]; then
+  agent_panel_key="$(get_tmux_option "@tmux-revive-agent-panel-key" "a")"
+  agent_jump_key="$(get_tmux_option "@tmux-revive-agent-jump-key" "A")"
+  agent_mark_key="$(get_tmux_option "@tmux-revive-agent-mark-key" "M")"
+  agent_unmark_key="$(get_tmux_option "@tmux-revive-agent-unmark-key" "d")"
 
-case "$agent_monitor" in
-  1|on|ON|true|TRUE|yes|YES|enabled|ENABLED) agent_monitor_enabled=1 ;;
-  *) agent_monitor_enabled=0 ;;
-esac
+  # One invocation rather than seven, so the defaults are still visible in
+  # `tmux show-options -g` without seven round-trips.
+  tmux set-option -gq "@tmux-revive-agent-monitor" "$agent_monitor" \; \
+    set-option -gq "@tmux-revive-agent-panel-session" \
+      "$(get_tmux_option "@tmux-revive-agent-panel-session" "_revive_agent_inbox")" \; \
+    set-option -gq "@tmux-revive-agent-panel-width" \
+      "$(get_tmux_option "@tmux-revive-agent-panel-width" "90%")" \; \
+    set-option -gq "@tmux-revive-agent-panel-height" \
+      "$(get_tmux_option "@tmux-revive-agent-panel-height" "80%")" \; \
+    set-option -gq "@tmux-revive-agent-panel-x" \
+      "$(get_tmux_option "@tmux-revive-agent-panel-x" "C")" \; \
+    set-option -gq "@tmux-revive-agent-panel-y" \
+      "$(get_tmux_option "@tmux-revive-agent-panel-y" "C")" \; \
+    set-option -gq "@tmux-revive-agent-sort" \
+      "$(get_tmux_option "@tmux-revive-agent-sort" "attention")"
+fi
 
 # ---------------------------------------------------------------------------
 # Data directory — resolve once, propagate to all child scripts

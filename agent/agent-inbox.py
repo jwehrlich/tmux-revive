@@ -50,13 +50,6 @@ PROVIDERS = {
 NODE_LAUNCHERS = {'node', 'nodejs', 'bun', 'deno',
                   'bash', 'sh', 'zsh', 'dash', 'fish', 'ksh'}
 
-# Directory names used by the native installers, which place a versioned
-# binary under them (e.g. ~/.local/share/claude/versions/2.1.274, whose
-# process name is the version number rather than the tool name).
-PROVIDER_DIRS = {
-    'claude': 'Claude Code', 'claude-code': 'Claude Code',
-    'codex': 'Codex', 'opencode': 'OpenCode', 'copilot': 'Copilot',
-}
 NODE_SCRIPT_PACKAGES = [
     ('/@openai/codex/', {'codex.js', 'codex.mjs'}, 'Codex'),
     ('/@anthropic-ai/claude-code/', {'cli.js', 'cli.mjs'}, 'Claude Code'),
@@ -75,7 +68,7 @@ NODE_SCRIPT_PACKAGES = [
 STATE_PATTERNS = [
     ('needs_input', re.compile(
         r'do you want to|proceed\?|continue\?|\bapprove\b|\ballow\b|\baccept\b'
-        r'|\bconfirm\b|press enter|\(y/n\)|\by/n\b|\[y/n\]|\[y/n\]'
+        r'|\bconfirm\b|press enter|\(y/n\)|\by/n\b|\[y/n\]'
         # Bare "waiting for" matches ordinary progress output, so require an
         # object that actually implies the agent is blocked on the user.
         r'|waiting for (your )?(input|approval|confirmation|permission|response)'
@@ -171,10 +164,6 @@ class Pane:
         return f'{self.session}:{self.window_index}.{self.pane_index}'
 
     @property
-    def target(self) -> str:
-        return f'{self.session_id}:{self.window_id}.{self.pane_id}'
-
-    @property
     def label(self) -> str:
         return self.user_label or self.provider
 
@@ -187,11 +176,18 @@ class BackendError(RuntimeError):
     pass
 
 
-def run(argv, timeout=2.5) -> str:
+# No tmux query the UI makes should ever take this long.
+TMUX_TIMEOUT = 2.5
+# "Is anyone looking?" is asked from both poll loops and the draw loop; one
+# answer per second is plenty and saves ~100 tmux invocations a minute.
+ATTACHED_TTL = 1.0
+
+
+def run(argv) -> str:
     try:
         p = subprocess.run(argv, text=True, encoding='utf-8', errors='replace',
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=timeout)
+                           timeout=TMUX_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise BackendError(str(exc)) from exc
     if p.returncode:
@@ -244,8 +240,8 @@ def provider_from_path(path: str) -> str:
     # happens to be named after a tool, so an unrelated ~/src/codex/... binary
     # is not mistaken for the real thing.
     for i, seg in enumerate(parts[:-1]):
-        if seg == 'versions' and i and parts[i - 1] in PROVIDER_DIRS:
-            return PROVIDER_DIRS[parts[i - 1]]
+        if seg == 'versions' and i and parts[i - 1] in PROVIDERS:
+            return PROVIDERS[parts[i - 1]]
     return ''
 
 
@@ -379,7 +375,9 @@ def sort_rows(rows, mode='attention'):
 # ---------------------------------------------------------------------------
 
 class Tmux:
-    def __init__(self, socket='', client='', panel_session='', panel_socket=''):
+    def __init__(self, runtime: Path, socket='', client='', panel_session='',
+                 panel_socket=''):
+        self.runtime = runtime
         self.base = ['tmux'] + (['-S', socket] if socket else [])
         # The panel's own session lives on a separate server so it never shows
         # up in the user's session list, and `tmux attach` with no target can
@@ -390,20 +388,14 @@ class Tmux:
         self.client = client
         self.panel_session = panel_session
         self.current_session = ''
-        self._socket_key = ''
+        self._attached = (0.0, True)
 
-    def call(self, *args, timeout=2.5) -> str:
-        return run(self.base + list(args), timeout=timeout)
+    def call(self, *args) -> str:
+        return run(self.base + list(args))
 
-    def try_call(self, *args) -> str:
-        try:
-            return self.call(*args)
-        except BackendError:
-            return ''
-
-    def panel_call(self, *args, timeout=2.5) -> str:
+    def panel_call(self, *args) -> str:
         """Run a command against the server hosting the panel's own session."""
-        return run(self.panel_base + list(args), timeout=timeout)
+        return run(self.panel_base + list(args))
 
     def resolve_client(self, required=True):
         if not self.client:
@@ -424,22 +416,13 @@ class Tmux:
                 'display-message', '-p', '-c', self.client, '#{session_id}').strip()
 
     def marks(self) -> dict:
-        path = marks_path(self.socket_key())
+        path = self.runtime / MARKS_FILE
         try:
             with open(path, encoding='utf-8') as fh:
                 data = json.load(fh)
             return data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             return {}
-
-    def socket_key(self) -> str:
-        if not self._socket_key:
-            socket = self.base[2] if len(self.base) > 2 else ''
-            if not socket:
-                socket = self.try_call('display-message', '-p',
-                                       '#{socket_path}').strip()
-            self._socket_key = re.sub(r'[/: ]', '_', socket or 'default')
-        return self._socket_key
 
     def inventory(self) -> list:
         fmt = SEP.join('#{' + name + '}' for name in FIELDS)
@@ -451,7 +434,7 @@ class Tmux:
         exclude = {self.panel_session} if self.panel_session else set()
         return identify(panes, ps, self.current_session, self.marks(), exclude)
 
-    def capture(self, pane: Pane, history=200) -> str:
+    def capture(self, pane: Pane, history: int) -> str:
         args = ['capture-pane', '-p', '-J', '-t', pane.pane_id]
         if history:
             args += ['-S', str(-history)]
@@ -466,7 +449,7 @@ class Tmux:
         """
         if not self.panel_session:
             return self.client
-        return read_panel(self.socket_key()).get('client', '') or self.client
+        return read_panel(self.runtime).get('client', '') or self.client
 
     def attached(self) -> bool:
         """Is anyone looking at the panel right now?
@@ -477,12 +460,19 @@ class Tmux:
         """
         if not self.panel_session:
             return True
+        asked_at, was_attached = self._attached
+        now = time.monotonic()
+        if now - asked_at < ATTACHED_TTL:
+            return was_attached
         try:
             clients = self.panel_call('list-clients', '-t', '=' + self.panel_session,
                                       '-F', '#{client_name}')
         except BackendError:
-            return True
-        return bool(clients.strip())
+            attached = True
+        else:
+            attached = bool(clients.strip())
+        self._attached = (now, attached)
+        return attached
 
     def jump(self, pane: Pane) -> bool:
         # Revalidate just before switching: pane ids are stable within a server,
@@ -524,97 +514,21 @@ class Tmux:
         detaching keeps all of that in agent-panel.sh, and leaves this process
         (and everything it has observed) running.
         """
-        write_json_atomic(agent_runtime_dir(self.socket_key()) / 'panel-request.json',
+        write_json_atomic(self.runtime / REQUEST_FILE,
                           {'action': action, 'dx': dx, 'dy': dy})
         self.hide_panel()
-
-
-class Demo:
-    """Fictional agents, for previewing the UI without a tmux server."""
-
-    ROWS = [('Codex', 'biur-hamekorot', 'dev', 'running'),
-            ('Claude Code', 'hebrewbooks-ocr', 'ocr', 'needs_input'),
-            ('Codex', 'torah-ai-explorer', 'dev', 'idle'),
-            ('Copilot', 'infrastructure', 'ops', 'error'),
-            ('OpenCode', 'text-forensics', 'tools', 'completed')]
-
-    def __init__(self):
-        self.started = time.monotonic()
-        self.rows = [
-            Pane(f'${i}', f'@{i}', f'%{i}', 1000 + i, False, '', provider, session,
-                 project, str(i), '0', f'/home/demo/src/{project}', f'/dev/pts/{i}',
-                 provider, provider, 1000 + i, state)
-            for i, (provider, project, session, state) in enumerate(self.ROWS)]
-        self.panel_session = ''
-        self.client = 'demo'
-
-    def inventory(self):
-        return list(self.rows)
-
-    def attached(self):
-        return True
-
-    def capture(self, pane, history=200):
-        lines = [f'{pane.provider}  ·  {pane.project}', '',
-                 '❯ Review the current implementation and run the tests.', '',
-                 '● Inspecting repository structure',
-                 '  Reading project configuration...', '  Reading source files...', '',
-                 'The existing interfaces can be reused. I will make the changes',
-                 'and verify that they preserve the expected behavior.', '',
-                 '  + tests/test_pipeline.py', '  ~ src/pipeline.py', '']
-        if pane.state == 'needs_input':
-            lines.append('Do you want to apply this change? (y/n)')
-        elif pane.state == 'error':
-            lines.append('Error: authentication failed (401)')
-        elif pane.state == 'completed':
-            lines.append('● Done. No further changes needed.')
-        else:
-            lines.append(f'● Running tests ... {int(time.monotonic() - self.started)}s')
-        return '\n'.join(lines)
-
-    def jump(self, pane):
-        raise BackendError('Demo only — a real session would open here.')
-
-    def hide_panel(self):
-        raise BackendError('Demo only.')
-
-    def request_panel(self, action, dx=0, dy=0):
-        pass
 
 
 # ---------------------------------------------------------------------------
 # Runtime paths (mirrors agent-common.sh)
 # ---------------------------------------------------------------------------
 
-# agent-common.sh resolves the runtime directory and passes it in; this
-# fallback only matters when agent-inbox.py is run by hand.  Keep it in step
-# with tmux_revive_state_root() in lib/state-common.sh.
-RUNTIME_DIR_OVERRIDE = ''
-
-
-def state_root() -> Path:
-    root = os.environ.get('TMUX_REVIVE_STATE_ROOT', '')
-    if root:
-        return Path(os.path.expanduser(root))
-    home = Path.home()
-    if (home / '.config' / 'tmux').is_dir() and not (home / '.tmux').is_dir():
-        xdg = os.environ.get('XDG_DATA_HOME') or str(home / '.config' / 'tmux')
-        return Path(xdg) / 'data'
-    return home / '.tmux' / 'data'
-
-
-def agent_runtime_dir(socket_key: str) -> Path:
-    if RUNTIME_DIR_OVERRIDE:
-        return Path(RUNTIME_DIR_OVERRIDE)
-    return state_root() / 'runtime' / socket_key / 'agentmon'
-
-
-def marks_path(socket_key: str) -> Path:
-    return agent_runtime_dir(socket_key) / 'agent-pane-marks.json'
-
-
-def panel_path(socket_key: str) -> Path:
-    return agent_runtime_dir(socket_key) / 'panel.json'
+# agent-common.sh owns where runtime state lives and passes the directory in,
+# so there is exactly one implementation of that rule (lib/state-common.sh).
+MARKS_FILE = 'agent-pane-marks.json'
+PANEL_FILE = 'panel.json'
+REQUEST_FILE = 'panel-request.json'
+STATE_FILE = 'state.json'
 
 
 def write_json_atomic(path: Path, payload) -> None:
@@ -635,12 +549,11 @@ def iso(ts: float, now_mono: float, now_wall: float) -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(wall))
 
 
-def state_document(rows, socket_key: str, now_mono: float) -> dict:
+def state_document(rows, now_mono: float) -> dict:
     now_wall = time.time()
     return {
         'version': 1,
         'updated_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now_wall)),
-        'socket_key': socket_key,
         'agents': [{
             'tool': p.provider,
             'display_name': p.label,
@@ -704,9 +617,10 @@ def infer_state(text: str, changed_recently: bool, quiet_for: float,
 
 
 class Poller:
-    def __init__(self, backend, socket_key='', write_state=True, sort_mode='attention'):
+    def __init__(self, backend, runtime: Path, write_state=True,
+                 sort_mode='attention'):
         self.backend = backend
-        self.socket_key = socket_key
+        self.runtime = runtime
         self.write_state = write_state
         self.sort_mode = sort_mode
         self.lock = threading.Lock()
@@ -743,7 +657,7 @@ class Poller:
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             while not self.stop.is_set():
                 if not self.backend.attached():
-                    # Panel is hidden: stop talking to tmux entirely.
+                    # Panel is hidden: nothing to refresh for.
                     self.stop.wait(1.0)
                     continue
                 try:
@@ -801,9 +715,9 @@ class Poller:
             self.snapshot = Snapshot(updated, '', True)
             live = {identity(p) for p in updated}
             self.previews = {k: v for k, v in self.previews.items() if k in live}
-        if self.write_state and self.socket_key:
-            write_json_atomic(agent_runtime_dir(self.socket_key) / 'state.json',
-                              state_document(updated, self.socket_key, now))
+        if self.write_state:
+            write_json_atomic(self.runtime / STATE_FILE,
+                              state_document(updated, now))
 
     def preview_loop(self):
         while not self.stop.is_set():
@@ -927,17 +841,21 @@ def make_colors() -> dict:
     return colors
 
 
-def state_color(state: str) -> str:
-    if state in ('needs_input',):
-        return 'attention'
-    if state in ('error', 'exited'):
-        return 'error'
-    if state == 'running':
-        return 'running'
-    if state == 'completed':
-        return 'ok'
-    return 'quiet'
+STATE_COLOR = {
+    'needs_input': 'attention', 'error': 'error', 'exited': 'error',
+    'running': 'running', 'completed': 'ok',
+}
 
+
+def state_color(state: str) -> str:
+    return STATE_COLOR.get(state, 'quiet')
+
+
+# How long the UI waits for a key between frames.  While the panel is hidden
+# there is no client to draw for and no key can arrive, so it waits much longer
+# instead of rebuilding a frame nobody sees four times a second.
+FRAME_MS = 250
+HIDDEN_FRAME_MS = 1000
 
 _FOOTER_COMMON = ('↑↓/jk Select   Enter Open   / Filter   PgUp/PgDn History   End Live')
 # The panning and sizing keys only mean something inside the floating panel.
@@ -947,14 +865,13 @@ FOOTER_MOVE = ('MOVE  ·  ↑↓←→ or hjkl Move panel   -/= Size   0 Centre 
                'Enter/Esc Done')
 
 
-def tui(screen, backend, demo=False, socket_key='', sort_mode='attention',
-        panel=False):
+def tui(screen, backend, runtime: Path, sort_mode='attention', panel=False):
     try:
         curses.curs_set(0)
     except curses.error:
         pass
     screen.keypad(True)
-    screen.timeout(250)
+    screen.timeout(FRAME_MS)
     # ALL_MOUSE_EVENTS leaves the wheel out on some ncurses builds, so add the
     # wheel buttons explicitly where they exist.  Click resolution is left to
     # ncurses: with mouseinterval(0) the second press of a rapid pair can be
@@ -972,7 +889,7 @@ def tui(screen, backend, demo=False, socket_key='', sort_mode='attention',
     def attr(name):
         return colors.get(name, 0)
 
-    poll = Poller(backend, socket_key, write_state=not demo, sort_mode=sort_mode)
+    poll = Poller(backend, runtime, sort_mode=sort_mode)
     poll.start()
     selected = None
     selected_idx = 0
@@ -1002,6 +919,20 @@ def tui(screen, backend, demo=False, socket_key='', sort_mode='attention',
         except curses.error:
             pass
 
+    def move_panel(key, pan_keys=ALL_PAN_KEYS) -> bool:
+        """Handle a panel move/resize key.  Returns True if it was one."""
+        if key in pan_keys:
+            backend.request_panel('nudge', *pan_keys[key])
+        elif key in ('-', '_'):
+            backend.request_panel('resize', -PAN_X, -PAN_Y)
+        elif key in ('=', '+'):
+            backend.request_panel('resize', PAN_X, PAN_Y)
+        elif key == '0':
+            backend.request_panel('center')
+        else:
+            return False
+        return True
+
     def open_pane(target):
         """Switch to an agent's real pane.  Returns '' or an error message."""
         try:
@@ -1012,6 +943,16 @@ def tui(screen, backend, demo=False, socket_key='', sort_mode='attention',
 
     try:
         while True:
+            if not backend.attached():
+                # Nobody is looking.  Don't rebuild the frame, don't ask the
+                # poller for a snapshot; just wait for the client to come back.
+                screen.timeout(HIDDEN_FRAME_MS)
+                try:
+                    screen.get_wch()
+                except curses.error:
+                    pass
+                continue
+            screen.timeout(FRAME_MS)
             snap, previews = poll.get()
             rows = filtered(snap.panes, query)
             keys = [identity(p) for p in rows]
@@ -1045,14 +986,8 @@ def tui(screen, backend, demo=False, socket_key='', sort_mode='attention',
                         backend.hide_panel()
                     else:
                         break
-                elif panel and key in ('=', '+'):
-                    backend.request_panel('resize', 6, 3)
-                elif panel and key == '0':
-                    backend.request_panel('center')
-                elif panel and key in PAN_KEYS:
-                    backend.request_panel('nudge', *PAN_KEYS[key])
-                elif panel and key in MOVE_MODE_KEYS:
-                    backend.request_panel('nudge', *MOVE_MODE_KEYS[key])
+                elif panel:
+                    move_panel(key)
                 continue
 
             left = max(20, min(42, round(w * 0.28)))
@@ -1064,7 +999,7 @@ def tui(screen, backend, demo=False, socket_key='', sort_mode='attention',
             count = (f'{len(rows)}/{len(snap.panes)} agents' if query
                      else f'{len(snap.panes)} agents')
             head = f'{count}  |  ' + (f'{attention} need attention' if attention
-                                      else ('DEMO' if demo else 'LIVE'))
+                                      else 'LIVE')
             put(0, max(left + 2, w - len(head) - 2), head,
                 attr('attention') if attention else attr('quiet'))
             put(1, 0, '─' * w, attr('quiet'))
@@ -1218,15 +1153,8 @@ def tui(screen, backend, demo=False, socket_key='', sort_mode='attention',
                 continue
 
             if moving:
-                if key in MOVE_MODE_KEYS:
-                    backend.request_panel('nudge', *MOVE_MODE_KEYS[key])
-                elif key in ('-', '_'):
-                    backend.request_panel('resize', -6, -3)
-                elif key in ('=', '+'):
-                    backend.request_panel('resize', 6, 3)
-                elif key == '0':
-                    backend.request_panel('center')
-                elif key in ('\n', '\r', curses.KEY_ENTER, '\x1b', 'm', 'q'):
+                if not move_panel(key, MOVE_MODE_KEYS) and key in (
+                        '\n', '\r', curses.KEY_ENTER, '\x1b', 'm', 'q'):
                     moving = False
                 continue
 
@@ -1267,17 +1195,7 @@ def tui(screen, backend, demo=False, socket_key='', sort_mode='attention',
                 scroll = 0
             elif key == curses.KEY_HOME:
                 scroll = max(0, len(lines) - viewport) if pane else 0
-            elif panel and key in PAN_KEYS:
-                backend.request_panel('nudge', *PAN_KEYS[key])
-                continue
-            elif panel and key in ('-', '_'):
-                backend.request_panel('resize', -6, -3)
-                continue
-            elif panel and key in ('=', '+'):
-                backend.request_panel('resize', 6, 3)
-                continue
-            elif panel and key == '0':
-                backend.request_panel('center')
+            elif panel and move_panel(key, PAN_KEYS):
                 continue
             elif key in ('\n', '\r', curses.KEY_ENTER) and pane:
                 notice = open_pane(pane)
@@ -1290,41 +1208,56 @@ def tui(screen, backend, demo=False, socket_key='', sort_mode='attention',
         poll.close()
 
 
+# How far one nudge moves the panel, in cells.
+PAN_X = 6
+PAN_Y = 3
+
+
+def _pan_table(left, right, up, down) -> dict:
+    return {left: (-PAN_X, 0), right: (PAN_X, 0),
+            up: (0, -PAN_Y), down: (0, PAN_Y)}
+
+
 # Shift+arrows and H/J/K/L pan the panel directly, for people who want a
 # one-key nudge.  Alt+<key> is deliberately avoided: it reaches curses as a bare
 # ESC prefix, which collides with "close".
-PAN_KEYS = {
-    curses.KEY_SLEFT: (-6, 0), curses.KEY_SRIGHT: (6, 0),
-    curses.KEY_SR: (0, -3), curses.KEY_SF: (0, 3),
-    'H': (-6, 0), 'L': (6, 0), 'K': (0, -3), 'J': (0, 3),
-}
+PAN_KEYS = {**_pan_table(curses.KEY_SLEFT, curses.KEY_SRIGHT,
+                         curses.KEY_SR, curses.KEY_SF),
+            **_pan_table('H', 'L', 'K', 'J')}
 
 # Inside move mode the plain arrows and hjkl pan instead, so moving the panel
 # needs no modifier keys at all.
-MOVE_MODE_KEYS = {
-    curses.KEY_LEFT: (-6, 0), curses.KEY_RIGHT: (6, 0),
-    curses.KEY_UP: (0, -3), curses.KEY_DOWN: (0, 3),
-    'h': (-6, 0), 'l': (6, 0), 'k': (0, -3), 'j': (0, 3),
-}
+MOVE_MODE_KEYS = {**_pan_table(curses.KEY_LEFT, curses.KEY_RIGHT,
+                               curses.KEY_UP, curses.KEY_DOWN),
+                  **_pan_table('h', 'l', 'k', 'j')}
+
+# Both tables are accepted wherever the panel can be moved, so a nudge works
+# with or without modifiers and the "panel too small" screen is never a dead
+# end.
+ALL_PAN_KEYS = {**PAN_KEYS, **MOVE_MODE_KEYS}
 
 
-def read_panel(socket_key: str) -> dict:
+def read_panel(runtime: Path) -> dict:
     try:
-        with open(panel_path(socket_key), encoding='utf-8') as fh:
+        with open(runtime / PANEL_FILE, encoding='utf-8') as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def scan_once(backend, socket_key: str, sort_mode='attention', samples=3,
-              interval=0.6) -> list:
+# Enough samples to see output move, close enough together to stay responsive.
+SCAN_SAMPLES = 3
+SCAN_INTERVAL = 0.6
+
+
+def scan_once(backend, runtime: Path, sort_mode='attention') -> list:
     """Sample the panes a few times so running vs idle is observed, not guessed."""
-    poll = Poller(backend, socket_key, write_state=bool(socket_key), sort_mode=sort_mode)
+    poll = Poller(backend, runtime, sort_mode=sort_mode)
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        for i in range(max(1, samples)):
+        for i in range(SCAN_SAMPLES):
             if i:
-                time.sleep(interval)
+                time.sleep(SCAN_INTERVAL)
             poll.refresh(pool)
     return poll.get()[0].panes
 
@@ -1335,13 +1268,11 @@ def main() -> int:
     parser.add_argument('--socket', default='', help='exact tmux server socket path')
     parser.add_argument('--panel-session', default='',
                         help='hidden session hosting the panel (excluded from scans)')
-    parser.add_argument('--runtime-dir', default='',
+    parser.add_argument('--runtime-dir', required=True,
                         help='per-server agentmon runtime dir (from agent-common.sh)')
     parser.add_argument('--panel-socket', default='',
                         help='socket of the server hosting the panel session')
     parser.add_argument('--sort', default='attention', choices=['attention', 'location'])
-    parser.add_argument('--tui', action='store_true',
-                        help='run the split-view UI on the current terminal')
     parser.add_argument('--panel', action='store_true',
                         help='run the UI as the tmux-revive floating panel')
     parser.add_argument('--list', action='store_true',
@@ -1350,45 +1281,40 @@ def main() -> int:
                         help='refresh state.json and exit')
     parser.add_argument('--jump', action='store_true',
                         help='switch to the agent most in need of attention')
-    parser.add_argument('--demo', action='store_true',
-                        help='preview the UI with simulated agents')
     args = parser.parse_args()
 
-    global RUNTIME_DIR_OVERRIDE
-    RUNTIME_DIR_OVERRIDE = args.runtime_dir
+    if args.panel and not args.panel_socket:
+        parser.error('--panel needs --panel-socket: without it the UI would '
+                     'detach clients on the agents\' own server')
 
+    runtime = Path(args.runtime_dir)
     try:
-        if args.demo:
-            backend = Demo()
-            socket_key = ''
-        else:
-            backend = Tmux(args.socket, args.client, args.panel_session,
-                           args.panel_socket)
-            socket_key = 'resolved' if args.runtime_dir else backend.socket_key()
-            if args.panel and not args.client:
-                args.client = read_panel(socket_key).get('client', '')
-                backend.client = args.client
-            backend.resolve_client(required=args.jump)
+        backend = Tmux(runtime, args.socket, args.client, args.panel_session,
+                       args.panel_socket)
+        if args.panel and not args.client:
+            args.client = read_panel(runtime).get('client', '')
+            backend.client = args.client
+        backend.resolve_client(required=args.jump)
 
         if args.list:
             print(json.dumps(
-                [dataclasses.asdict(p) for p in scan_once(backend, socket_key, args.sort)],
+                [dataclasses.asdict(p) for p in scan_once(backend, runtime, args.sort)],
                 indent=2))
             return 0
 
         if args.scan:
-            scan_once(backend, socket_key, args.sort)
+            scan_once(backend, runtime, args.sort)
             return 0
 
         if args.jump:
-            rows = sort_rows(scan_once(backend, socket_key, args.sort), 'attention')
+            rows = sort_rows(scan_once(backend, runtime, args.sort), 'attention')
             if not rows:
                 print('agent-inbox: no agent panes found', file=sys.stderr)
                 return 1
             backend.jump(rows[0])
             return 0
 
-        curses.wrapper(tui, backend, args.demo, socket_key, args.sort, args.panel)
+        curses.wrapper(tui, backend, runtime, args.sort, args.panel)
         return 0
     except (BackendError, OSError, curses.error) as exc:
         print('agent-inbox: ' + str(exc), file=sys.stderr)

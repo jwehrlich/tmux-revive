@@ -63,13 +63,17 @@
   on the user's own server, and a target-less `attach-session` picks the most
   recently used session, so after opening the panel once a plain `tmux a` landed
   in it. tmux has no hidden sessions, so the panel now runs on its own tmux
-  server: it no longer appears in `tmux ls`, cannot be attached by accident, and
-  the snapshot and restore-prompt guards become defence in depth rather than
-  load-bearing. A session left on the main server by an earlier version is
-  removed on the next open, but only when it really is the UI and not a session
-  that happens to share the name. The socket is kept next to tmux's own rather
-  than in the runtime directory, because a unix socket path cannot exceed about
-  108 bytes.
+  server: it no longer appears in `tmux ls` and cannot be attached by accident.
+  The socket is kept next to tmux's own rather than in the runtime directory,
+  because a unix socket path cannot exceed about 108 bytes.
+- **The panel's server re-ran the whole plugin inside itself** — it was started
+  without `-f`, so it read `~/.tmux.conf`, loaded the user's plugin manager and
+  initialised tmux-revive *within the panel's own server*: 578 `tmux` exec calls
+  per launch, an autosave timer every three minutes, a stream of snapshots
+  containing no sessions, and the update checker, all against a server holding
+  nothing but the UI. It now starts with `agent/panel.conf`, which also supplies
+  `status off` and `prefix None`. A server started before that config existed is
+  detected and restarted.
 
 - **Claude Code was not detected** — the official installer runs
   `~/.local/share/claude/versions/<version>`, whose process name is the version
@@ -89,25 +93,29 @@
   (lowercase `h`/`l` did nothing). Added move mode: `m`, then plain arrows or
   `hjkl` to move, `-`/`=` to resize, `0` to re-centre, `Enter`/`Esc` to leave.
 - **The restore prompt opened over the panel** — attaching the popup's client
-  fires `client-attached`, the same hook that offers to restore a session.
-  `maybe-show-startup-popup.sh` now returns early for the panel's own client.
+  fires `client-attached`, the same hook that offers to restore a session. The
+  panel's own server has no hooks, which fixes this at the source.
 - **The panel drew a status line inside the popup** — `set-option` and
   `show-options` reject tmux's `=` exact-match prefix (unlike `has-session`,
   `list-clients` and `attach`), so every `set-option -t "=_revive_agent_inbox"`
   failed with `no such session`. With the errors discarded this was silent: the
-  panel inherited the global status line, which cost it a row of UI, and
-  `prefix None` and the transient marker never applied either. The session's
-  options are now targeted by session id, and failures are logged.
+  panel inherited the global status line, which cost it a row of UI. `panel.conf`
+  now sets it at server start-up, so the question does not arise.
+- **A hidden panel kept working** — the UI rebuilt its entire frame four times a
+  second and both poll loops asked tmux independently whether a client was
+  attached (~169 invocations a minute), measured at 3.8% of a core while nothing
+  was on screen. It now idles until a client comes back, and the attachment
+  answer is cached for a second.
 
 ### Tests
 
-- `tests/agentmon.bats` (18 tests, wired into CI) covering detection, the
-  fixtures in `tests/fixtures/agent-screens/`, state inference, jump priority,
-  mark round-trip, popup geometry and clamping, state-file privacy, snapshot
-  exclusion of the panel session, wrapper/versioned-install detection, tmux
-  centring versus an explicitly moved panel, the panel session's own status line
-  and prefix, mouse hit-testing, and the restore prompt staying out of the
-  panel's way.
+- `tests/agentmon.bats` (14 tests, wired into CI) covering detection including
+  the wrapper-script and versioned-install layouts, the fixtures in
+  `tests/fixtures/agent-screens/`, state inference, jump priority, mark
+  round-trip, popup geometry and clamping, tmux centring versus an explicitly
+  moved panel, state-file privacy, mouse hit-testing, the panel never becoming a
+  session on the user's server, and the panel's server not reading the user's
+  tmux config.
 
 ## 2026-05-12 — Shortcut Carousel
 

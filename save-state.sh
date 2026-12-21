@@ -572,15 +572,9 @@ fi
 # Cache restartable-commands option so it's not read per-pane via tmux IPC
 _cached_restartable_commands="$(tmux show-option -gqv '@tmux-revive-restartable-commands' 2>/dev/null || printf '')"
 process_table="$(tmux_revive_process_table || true)"
-# The AI agent panel's hidden UI session is plugin infrastructure, not user
-# state: it holds one short-lived process and must never come back on restore.
-_agent_panel_session="$(tmux_revive_get_global_option '@tmux-revive-agent-panel-session' '_revive_agent_inbox')"
 
 while IFS=$'\t' read -r session_id tmux_session_name session_group; do
   [ -n "$tmux_session_name" ] || continue
-  if [ -n "$_agent_panel_session" ] && [ "$tmux_session_name" = "$_agent_panel_session" ]; then
-    continue
-  fi
   session_order=$((session_order + 1))
   session_guid="$(tmux_revive_ensure_session_guid "$session_id")"
   session_name="$(tmux_revive_session_label_or_name "$session_id" "$tmux_session_name")"

@@ -15,15 +15,15 @@
 # survive a move.
 set -uo pipefail
 
-PANEL_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+AGENT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 # shellcheck source=./agent-common.sh
-source "$PANEL_DIR/agent-common.sh"
+source "$AGENT_DIR/agent-common.sh"
 
-# The UI needs a 55x12 interior.  A popup's border costs 2 cells each way, and
-# the panel session's status line can briefly occupy another row before
-# ensure_panel turns it off, so keep a row of margin on the height.
+# The UI needs a 55x12 interior and a popup's border costs 2 cells each way.
+# The panel's server starts with the status line already off (panel.conf), so
+# no extra row has to be reserved for it.
 MIN_WIDTH=57
-MIN_HEIGHT=16
+MIN_HEIGHT=14
 
 # Everything about the panel's own session goes to its own server; everything
 # about the user's panes and the popup goes to the main one.
@@ -55,20 +55,20 @@ client=""
 PCENTER=0
 
 resolve_client() {
-  local panel candidates
-  panel="$panel_session"
+  local candidates
   [ -n "$client" ] && return 0
   # Prefer the client stored when the panel was last opened.
   client="$(jq -r '.client // ""' "$(tmux_revive_agent_panel_path)" 2>/dev/null || printf '')"
   if [ -n "$client" ] && tmux list-clients -F '#{client_name}' 2>/dev/null | grep -Fxq "$client"; then
     return 0
   fi
-  client=""
-  # Otherwise the single attached client that is not the panel popup itself.
-  candidates="$(tmux list-clients -F '#{client_name}'$'\t''#{client_session}' 2>/dev/null \
-    | awk -F'\t' -v panel="$panel" '$2 != panel { print $1 }')"
-  if [ "$(printf '%s\n' "$candidates" | grep -c .)" = "1" ]; then
-    client="$(printf '%s\n' "$candidates" | grep . | head -n 1)"
+  # Otherwise the single attached client.  The popup's own client lives on the
+  # panel's server, so it is never in this list.
+  candidates="$(tmux list-clients -F '#{client_name}' 2>/dev/null | grep -c .)"
+  if [ "$candidates" = "1" ]; then
+    client="$(tmux list-clients -F '#{client_name}' 2>/dev/null | grep . | head -n 1)"
+  else
+    client=""
   fi
   [ -n "$client" ]
 }
@@ -141,12 +141,18 @@ load_geometry() {
     fi
   fi
 
-  PW="$(clamp "$PW" "$MIN_WIDTH" "$cw")"
-  PH="$(clamp "$PH" "$MIN_HEIGHT" "$ch")"
-  PX="$(clamp "$PX" 0 $(( cw - PW )) )"
-  PY="$(clamp "$PY" 0 $(( ch - PH )) )"
   CW="$cw"
   CH="$ch"
+  clamp_geometry
+}
+
+# Keep the panel at a usable size and fully on screen.  Every mutator ends
+# here so the rule cannot be changed in one copy only.
+clamp_geometry() {
+  PW="$(clamp "$PW" "$MIN_WIDTH" "$CW")"
+  PH="$(clamp "$PH" "$MIN_HEIGHT" "$CH")"
+  PX="$(clamp "$PX" 0 $(( CW - PW )) )"
+  PY="$(clamp "$PY" 0 $(( CH - PH )) )"
 }
 
 save_geometry() {
@@ -166,20 +172,16 @@ save_geometry() {
 # ---------------------------------------------------------------------------
 
 # A move request is a note left by the UI for whichever process owns the popup.
-request_path() {
-  printf '%s/panel-request.json\n' "$(tmux_revive_agent_runtime_dir)"
-}
-
 write_request() {
   jq -n --arg action "$1" --argjson dx "${2:-0}" --argjson dy "${3:-0}" \
     '{action: $action, dx: $dx, dy: $dy}' \
-    | tmux_revive_write_json_file "$(request_path)"
+    | tmux_revive_write_json_file "$(tmux_revive_agent_request_path)"
 }
 
 # Print "action<TAB>dx<TAB>dy" for the pending request and consume it.
 take_request() {
   local path
-  path="$(request_path)"
+  path="$(tmux_revive_agent_request_path)"
   if [ ! -f "$path" ]; then
     printf '\t0\t0\n'
     return 0
@@ -199,23 +201,22 @@ panel_visible() {
   [ -n "$(panel_tmux list-clients -t "=$panel_session" -F '#{client_name}' 2>/dev/null)" ]
 }
 
-# Earlier versions put the UI session on the user's own server, where a
-# target-less `tmux attach` would land on it.  Remove such a leftover, but only
-# when it really is our UI and not a session that happens to share the name.
-migrate_legacy_panel_session() {
-  tmux has-session -t "=$panel_session" 2>/dev/null || return 0
-  if tmux list-panes -t "=$panel_session" \
-       -F '#{pane_start_command}#{pane_current_command}' 2>/dev/null \
-       | grep -q 'agent-inbox'; then
-    tmux kill-session -t "=$panel_session" 2>/dev/null || true
-    tmux_revive_agent_log "removed the legacy panel session from the main server"
-  fi
+# A panel server started before panel.conf existed read the user's ~/.tmux.conf
+# and therefore has this plugin loaded inside it.  The socket path has not
+# changed, so such a server would simply be reused and the sandbox would never
+# take effect; recreate it instead.
+panel_is_sandboxed() {
+  [ -z "$(panel_tmux show-options -gv '@tmux-revive-agent-monitor' 2>/dev/null)" ]
 }
 
 ensure_panel() {
   local python socket command
   if panel_alive; then
-    return 0
+    if panel_is_sandboxed; then
+      return 0
+    fi
+    tmux_revive_agent_log "panel server predates panel.conf; restarting it sandboxed"
+    panel_tmux kill-server 2>/dev/null || true
   fi
   panel_tmux kill-session -t "=$panel_session" 2>/dev/null || true
 
@@ -233,41 +234,26 @@ ensure_panel() {
     "$(tmux_revive_get_global_option '@tmux-revive-agent-sort' 'attention')" \
     "$(tmux_revive_agent_log_path)")"
 
+  # -f is what keeps this server a sandbox.  Without it the new server reads
+  # ~/.tmux.conf, which loads the user's plugin manager, which re-runs
+  # tmux-revive inside the panel's own server: an autosave timer, a stream of
+  # empty snapshots and an update checker, all against a server that holds
+  # nothing but this UI.  panel.conf also sets status/prefix, so there is no
+  # window in which the panel is drawn with a status line.
   local panel_id
-  panel_id="$(panel_tmux new-session -d -P -F '#{session_id}' -s "$panel_session" \
+  panel_id="$(panel_tmux -f "$AGENT_DIR/panel.conf" \
+    new-session -d -P -F '#{session_id}' -s "$panel_session" \
     -x "$(( PW - 2 ))" -y "$(( PH - 2 ))" "$command" 2>/dev/null)" || panel_id=""
   if [ -z "$panel_id" ]; then
-    tmux display-message "tmux-revive: could not start the agent panel"
+    tmux display-message "tmux-revive: could not start the agent panel" 2>/dev/null || true
     return 1
   fi
 
-  # Session options have to be targeted by session id.  set-option and
-  # show-options do NOT accept tmux's "=" exact-match prefix (has-session,
-  # list-clients and list-panes do), so "=name" fails with "no such session"
-  # -- silently, when errors are discarded.  That is what left the panel with a
-  # status line inside the popup, eating a row of the UI.
-  local opt
-  for opt in 'status off' 'prefix None' 'prefix2 None'; do
-    # shellcheck disable=SC2086
-    if ! panel_tmux set-option -t "$panel_id" $opt 2>/dev/null; then
-      tmux_revive_agent_log "could not set '$opt' on $panel_id"
-    fi
-  done
   tmux_revive_agent_log "started panel session $panel_session ($panel_id, ${PW}x${PH}) on its own server"
 }
 
 hide_panel() {
   panel_tmux detach-client -s "=$panel_session" 2>/dev/null || true
-}
-
-# Wait for the previous popup to actually go away, so the new one does not race
-# it. Bounded; a stuck client must not wedge the panel permanently.
-await_hidden() {
-  local tries=0
-  while panel_visible && [ "$tries" -lt 25 ]; do
-    tries=$(( tries + 1 ))
-    sleep 0.02
-  done
 }
 
 show_popup() {
@@ -293,11 +279,6 @@ show_popup() {
   fi
 }
 
-reopen() {
-  await_hidden
-  show_popup
-}
-
 # ---------------------------------------------------------------------------
 # Actions
 # ---------------------------------------------------------------------------
@@ -312,24 +293,24 @@ apply_move() {
   # Once the user moves the panel it has an explicit position; stop letting
   # tmux re-centre it on every open.
   PCENTER=0
-  PX="$(clamp $(( PX + $1 )) 0 $(( CW - PW )) )"
-  PY="$(clamp $(( PY + $2 )) 0 $(( CH - PH )) )"
+  PX=$(( PX + $1 ))
+  PY=$(( PY + $2 ))
+  clamp_geometry
 }
 
 apply_resize() {
-  PW="$(clamp $(( PW + $1 )) "$MIN_WIDTH" "$CW")"
-  PH="$(clamp $(( PH + $2 )) "$MIN_HEIGHT" "$CH")"
-  # Keep the panel on screen when it grows against the right or bottom edge.
-  PX="$(clamp "$PX" 0 $(( CW - PW )) )"
-  PY="$(clamp "$PY" 0 $(( CH - PH )) )"
+  PW=$(( PW + $1 ))
+  PH=$(( PH + $2 ))
+  clamp_geometry
 }
 
 apply_center() {
   PCENTER=1
   local spec_w spec_h
   IFS=$'\t' read -r spec_w spec_h _ _ < <(tmux_revive_agent_panel_geometry)
-  PW="$(clamp "$(resolve_span "$spec_w" "$CW")" "$MIN_WIDTH" "$CW")"
-  PH="$(clamp "$(resolve_span "$spec_h" "$CH")" "$MIN_HEIGHT" "$CH")"
+  PW="$(resolve_span "$spec_w" "$CW")"
+  PH="$(resolve_span "$spec_h" "$CH")"
+  clamp_geometry
   PX=$(( (CW - PW) / 2 ))
   PY=$(( (CH - PH) / 2 ))
 }
@@ -341,10 +322,7 @@ refresh_client_size() {
   if [ -n "${cw:-}" ] && [ -n "${ch:-}" ]; then
     CW="$cw"
     CH="$ch"
-    PW="$(clamp "$PW" "$MIN_WIDTH" "$CW")"
-    PH="$(clamp "$PH" "$MIN_HEIGHT" "$CH")"
-    PX="$(clamp "$PX" 0 $(( CW - PW )) )"
-    PY="$(clamp "$PY" 0 $(( CH - PH )) )"
+    clamp_geometry
   fi
 }
 
@@ -354,21 +332,31 @@ action_open() {
   if panel_visible; then
     return 0
   fi
-  rm -f "$(request_path)" 2>/dev/null || true
+  rm -f "$(tmux_revive_agent_request_path)" 2>/dev/null || true
 
   local action dx dy
   while :; do
     save_geometry
     show_popup || return 1
     IFS=$'\t' read -r action dx dy < <(take_request)
-    case "$action" in
-      nudge)  refresh_client_size; apply_move "$dx" "$dy" ;;
-      resize) refresh_client_size; apply_resize "$dx" "$dy" ;;
-      center) refresh_client_size; apply_center ;;
-      kill)   action_kill; return 0 ;;
-      *)      return 0 ;;
-    esac
+    if [ "$action" = "kill" ]; then
+      action_kill
+      return 0
+    fi
+    refresh_client_size
+    apply_request "$action" "$dx" "$dy" || return 0
   done
+}
+
+# Apply one pending request to the geometry.  Returns 1 for anything that is
+# not a geometry change, which ends the popup-owner loop.
+apply_request() {
+  case "$1" in
+    nudge)  apply_move "$2" "$3" ;;
+    resize) apply_resize "$2" "$3" ;;
+    center) apply_center ;;
+    *)      return 1 ;;
+  esac
 }
 
 # Hand a request to the process that owns the popup, then close the popup so it
@@ -382,21 +370,15 @@ action_request() {
   # Nothing is showing the panel, so apply the change and open it ourselves.
   local action dx dy
   IFS=$'\t' read -r action dx dy < <(take_request)
-  case "$action" in
-    nudge)  apply_move "$dx" "$dy" ;;
-    resize) apply_resize "$dx" "$dy" ;;
-    center) apply_center ;;
-  esac
+  apply_request "$action" "$dx" "$dy" || true
   action_open
 }
 
 action_kill() {
   # Leave no idle server behind: the panel's server exists only for this one
-  # session.  The legacy same-server session is cleaned up too, so --kill is a
-  # reliable "stop the panel" for anyone upgrading.
-  migrate_legacy_panel_session
+  # session.
   panel_tmux kill-server 2>/dev/null || true
-  rm -f "$(tmux_revive_agent_panel_path)" "$(request_path)" 2>/dev/null || true
+  rm -f "$(tmux_revive_agent_panel_path)" "$(tmux_revive_agent_request_path)" 2>/dev/null || true
   tmux_revive_agent_log "panel stopped"
 }
 
@@ -419,16 +401,12 @@ main() {
     shift
   done
 
-  tmux_revive_agent_enabled || {
-    tmux display-message "tmux-revive: set @tmux-revive-agent-monitor 'on' to use the agent panel"
-    return 1
-  }
+  tmux_revive_agent_require_enabled "agent panel" || return 1
 
   panel_session="$(tmux_revive_agent_panel_session)"
   # The panel and the UI both redirect into this directory; creating it lazily
   # would make those redirections fail and take the pane down with them.
   mkdir -p "$(tmux_revive_agent_runtime_dir)" 2>/dev/null || true
-  migrate_legacy_panel_session
 
   if [ "$mode" = "kill" ]; then
     action_kill
