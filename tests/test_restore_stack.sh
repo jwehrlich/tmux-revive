@@ -148,7 +148,7 @@ send_line() {
 
   for ((i = 0; i < attempts; i++)); do
     tmux send-keys -t "$pane" "$command"
-    haystack="$(tmux capture-pane -p -t "$pane" | tr -d '[:space:]')"
+    haystack="$(tmux capture-pane -p -S -10 -t "$pane" | tr -d '[:space:]')"
     case "$haystack" in
       *"$needle"*)
         tmux send-keys -t "$pane" C-m
@@ -2044,7 +2044,8 @@ test_three_window_mixed_restore_scenario() {
     printf 'beta-stream-%02d\n' "$i" >>"$file_beta"
   done
 
-  send_line "$window2_pane2" "cd $(printf '%q' "$dir_gamma") && ls"
+  send_line "$window2_pane2" "cd $(printf '%q' "$dir_gamma") && ls" \
+    || fail "could not type the command into the pane"
   # Wait for the listing itself rather than a fixed second: the save captures
   # the pane's visible text, so the output has to be on screen first.
   wait_for_pane_text "$window2_pane2" "$(basename "$file_gamma")" 60 0.25 \
@@ -2164,7 +2165,8 @@ test_two_window_layout_restore_scenario() {
     printf 'tail-stream-%02d\n' "$i" >>"$tail_file"
   done
 
-  send_line "$window2_pane2" "cd $(printf '%q' "$ls_dir") && ls"
+  send_line "$window2_pane2" "cd $(printf '%q' "$ls_dir") && ls" \
+    || fail "could not type the command into the pane"
   # As above: wait for the listing, not for a second to pass.  alpha.txt is
   # what the post-restore assertion looks for in this pane's transcript.
   wait_for_pane_text "$window2_pane2" "alpha.txt" 60 0.25 \
@@ -2302,7 +2304,8 @@ test_restore_preserves_pane_cwd() {
 
   tmux new-session -d -s work -c "$desired_dir"
   restored_pane="$(tmux list-panes -t work -F '#{pane_id}' | head -n 1)"
-  send_line "$restored_pane" "cd $(printf '%q' "$desired_dir")"
+  send_line "$restored_pane" "cd $(printf '%q' "$desired_dir")" \
+    || fail "could not type the command into the pane"
   wait_for_pane_path "$restored_pane" "$desired_dir" 60 0.25 || fail "test setup did not converge to desired cwd before save"
   "$save_state" --reason test-pane-cwd
 
@@ -2424,9 +2427,12 @@ test_multi_pane_distinct_cwds_restore() {
   pane_b="$(nth_pane_id work 2)"
   pane_c="$(nth_pane_id work 3)"
 
-  send_line "$pane_a" "cd $(printf '%q' "$dir_a")"
-  send_line "$pane_b" "cd $(printf '%q' "$dir_b")"
-  send_line "$pane_c" "cd $(printf '%q' "$dir_c")"
+  send_line "$pane_a" "cd $(printf '%q' "$dir_a")" \
+    || fail "could not type the command into the pane"
+  send_line "$pane_b" "cd $(printf '%q' "$dir_b")" \
+    || fail "could not type the command into the pane"
+  send_line "$pane_c" "cd $(printf '%q' "$dir_c")" \
+    || fail "could not type the command into the pane"
   wait_for_pane_path "$pane_a" "$dir_a" 80 0.25 || fail "pane_a did not converge to dir_a before save"
   wait_for_pane_path "$pane_b" "$dir_b" 80 0.25 || fail "pane_b did not converge to dir_b before save"
   wait_for_pane_path "$pane_c" "$dir_c" 80 0.25 || fail "pane_c did not converge to dir_c before save"
@@ -3254,7 +3260,8 @@ test_pane_history_capture_is_bounded() {
   for i in $(seq 1 700); do
     printf 'line-%03d\n' "$i" >>"$output_file"
   done
-  send_line "$pane_id" "cat $(printf '%q' "$output_file")"
+  send_line "$pane_id" "cat $(printf '%q' "$output_file")" \
+    || fail "could not type the command into the pane"
   wait_for_pane_text "$pane_id" "line-700" 60 0.25 || fail "large output did not reach pane before save"
 
   "$save_state" --reason bounded-history-test
