@@ -44,6 +44,32 @@ tmux set-option -gq "@tmux-revive-retention-auto-age-days" \
 tmux set-option -gq "@tmux-revive-retention-manual-age-days" \
   "$(get_tmux_option "@tmux-revive-retention-manual-age-days" "90")"
 
+# AI agent monitor (off by default; the panel UI additionally needs python3)
+agent_monitor="$(get_tmux_option "@tmux-revive-agent-monitor" "off")"
+tmux set-option -gq "@tmux-revive-agent-monitor" "$agent_monitor"
+tmux set-option -gq "@tmux-revive-agent-panel-session" \
+  "$(get_tmux_option "@tmux-revive-agent-panel-session" "_revive_agent_inbox")"
+tmux set-option -gq "@tmux-revive-agent-panel-width" \
+  "$(get_tmux_option "@tmux-revive-agent-panel-width" "90%")"
+tmux set-option -gq "@tmux-revive-agent-panel-height" \
+  "$(get_tmux_option "@tmux-revive-agent-panel-height" "80%")"
+tmux set-option -gq "@tmux-revive-agent-panel-x" \
+  "$(get_tmux_option "@tmux-revive-agent-panel-x" "C")"
+tmux set-option -gq "@tmux-revive-agent-panel-y" \
+  "$(get_tmux_option "@tmux-revive-agent-panel-y" "C")"
+tmux set-option -gq "@tmux-revive-agent-sort" \
+  "$(get_tmux_option "@tmux-revive-agent-sort" "attention")"
+
+agent_panel_key="$(get_tmux_option "@tmux-revive-agent-panel-key" "a")"
+agent_jump_key="$(get_tmux_option "@tmux-revive-agent-jump-key" "A")"
+agent_mark_key="$(get_tmux_option "@tmux-revive-agent-mark-key" "M")"
+agent_unmark_key="$(get_tmux_option "@tmux-revive-agent-unmark-key" "d")"
+
+case "$agent_monitor" in
+  1|on|ON|true|TRUE|yes|YES|enabled|ENABLED) agent_monitor_enabled=1 ;;
+  *) agent_monitor_enabled=0 ;;
+esac
+
 # ---------------------------------------------------------------------------
 # Data directory — resolve once, propagate to all child scripts
 # ---------------------------------------------------------------------------
@@ -115,19 +141,47 @@ for _slot in 1 2 3 4 5 6 7 8 9; do
 done
 unset _slot
 
-tmux bind-key -T revive '?' display-menu -T "tmux-revive" \
-  "Revive picker"        m "display-popup -E -w 80% -h 70% '$_E $CURRENT_DIR/pick.sh'" \
-  "Tree chooser"          t "choose-tree -Zw" \
-  "Browse snapshots"      b "display-popup -E -w 80% -h 70% '$_E $CURRENT_DIR/pick.sh --show-snapshots'" \
-  "Set session label"     l "run-shell '$_E $CURRENT_DIR/set-session-label.sh'" \
-  "Save"                  s "run-shell -b '$_E $CURRENT_DIR/save-state.sh --reason manage-mode'" \
-  "Restore latest"        R "run-shell -b '$_E $CURRENT_DIR/restore-state.sh --latest --yes'" \
-  "Pane shortcut 1-9"     "" "" \
-  "Clear save lock"       x "run-shell -b '$_E $CURRENT_DIR/clear-save-lock.sh'" \
-  "Check for updates"     u "run-shell -b '$_E $CURRENT_DIR/check-updates.sh --interactive'" \
-  "Apply update"          U "run-shell -b '$_E $CURRENT_DIR/apply-updates.sh'" \
-  "" \
-  "Close"                 q ""
+# AI agent monitor keys
+if [ "$agent_monitor_enabled" = "1" ]; then
+  tmux bind-key -T revive "$agent_panel_key" run-shell -b \
+    "$_E '$CURRENT_DIR/agent/agent-panel.sh' --toggle --client '#{client_name}'"
+  tmux bind-key -T revive "$agent_jump_key" run-shell -b \
+    "$_E '$CURRENT_DIR/agent/agent-jump.sh' '#{client_name}'"
+  tmux bind-key -T revive "$agent_mark_key" run-shell -b \
+    "$_E '$CURRENT_DIR/agent/agent-mark-pane.sh' '#{pane_id}'"
+  tmux bind-key -T revive "$agent_unmark_key" run-shell -b \
+    "$_E '$CURRENT_DIR/agent/agent-unmark-pane.sh' '#{pane_id}'"
+fi
+
+# Help menu — agent entries only appear when the monitor is enabled
+_menu=(
+  "Revive picker"        m "display-popup -E -w 80% -h 70% '$_E $CURRENT_DIR/pick.sh'"
+  "Tree chooser"         t "choose-tree -Zw"
+  "Browse snapshots"     b "display-popup -E -w 80% -h 70% '$_E $CURRENT_DIR/pick.sh --show-snapshots'"
+  "Set session label"    l "run-shell '$_E $CURRENT_DIR/set-session-label.sh'"
+  "Save"                 s "run-shell -b '$_E $CURRENT_DIR/save-state.sh --reason manage-mode'"
+  "Restore latest"       R "run-shell -b '$_E $CURRENT_DIR/restore-state.sh --latest --yes'"
+  "Pane shortcut 1-9"    "" ""
+)
+if [ "$agent_monitor_enabled" = "1" ]; then
+  _menu+=(
+    ""
+    "AI agent panel"       "$agent_panel_key"  "run-shell -b '$_E $CURRENT_DIR/agent/agent-panel.sh --toggle --client #{client_name}'"
+    "Jump to agent"        "$agent_jump_key"   "run-shell -b '$_E $CURRENT_DIR/agent/agent-jump.sh #{client_name}'"
+    "Mark pane as agent"   "$agent_mark_key"   "run-shell -b '$_E $CURRENT_DIR/agent/agent-mark-pane.sh #{pane_id}'"
+    "Unmark agent pane"    "$agent_unmark_key" "run-shell -b '$_E $CURRENT_DIR/agent/agent-unmark-pane.sh #{pane_id}'"
+  )
+fi
+_menu+=(
+  ""
+  "Clear save lock"      x "run-shell -b '$_E $CURRENT_DIR/clear-save-lock.sh'"
+  "Check for updates"    u "run-shell -b '$_E $CURRENT_DIR/check-updates.sh --interactive'"
+  "Apply update"         U "run-shell -b '$_E $CURRENT_DIR/apply-updates.sh'"
+  ""
+  "Close"                q ""
+)
+tmux bind-key -T revive '?' display-menu -T "tmux-revive" "${_menu[@]}"
+unset _menu
 
 # ---------------------------------------------------------------------------
 # Hooks
