@@ -128,6 +128,27 @@ send_until_file_content() {
   return 1
 }
 
+# Send a command to a pane and wait for it to become the foreground command.
+#
+# The first keystroke can be swallowed while a pane's shell is still bringing
+# its line editor up, which leaves a mistyped command and a pane that never
+# reaches the expected state. Retry, clearing any partial line first.
+send_until_pane_command() {
+  local pane="$1"
+  local command="$2"
+  local expected="$3"
+  local attempts="${4:-6}"
+  local i
+
+  for ((i = 0; i < attempts; i++)); do
+    tmux send-keys -t "$pane" "$command" C-m
+    wait_for_pane_command "$pane" "$expected" 20 0.25 && return 0
+    tmux send-keys -t "$pane" C-c
+  done
+
+  return 1
+}
+
 wait_for_jq_value() {
   local path="$1"
   local jq_expr="$2"
@@ -1651,8 +1672,8 @@ test_tail_restart_from_preview() {
 
   tmux new-session -d -s work
   pane_id="$(tmux list-panes -t work -F '#{pane_id}' | head -n 1)"
-  tmux send-keys -t "$pane_id" "tail -f $(printf '%q' "$log_path")" C-m
-  wait_for_pane_command "$pane_id" tail 60 0.25 || fail "tail did not start before save"
+  send_until_pane_command "$pane_id" "tail -f $(printf '%q' "$log_path")" tail \
+    || fail "tail did not start before save"
   "$pane_meta" set-command-preview "tail -f $log_path" "$pane_id"
   "$pane_meta" strategy auto "$pane_id"
   "$save_state" --reason test-tail-restart
@@ -1726,8 +1747,8 @@ test_mixed_non_nvim_pane_restore_behavior() {
   unapproved_pane="$(nth_pane_id work 2)"
   blank_pane="$(nth_pane_id work 3)"
 
-  tmux send-keys -t "$approved_pane" "tail -f $(printf '%q' "$approved_log")" C-m
-  wait_for_pane_command "$approved_pane" tail 60 0.25 || fail "approved pane did not start tail before save"
+  send_until_pane_command "$approved_pane" "tail -f $(printf '%q' "$approved_log")" tail \
+    || fail "approved pane did not start tail before save"
   "$pane_meta" set-command-preview "tail -f $approved_log" "$approved_pane"
   "$pane_meta" strategy auto "$approved_pane"
 
@@ -1772,8 +1793,8 @@ test_auto_capture_tail_restart() {
 
   tmux new-session -d -s work -c "$case_root/src"
   pane_id="$(tmux list-panes -t work -F '#{pane_id}' | head -n 1)"
-  tmux send-keys -t "$pane_id" "tail -f $(printf '%q' "$log_path")" C-m
-  wait_for_pane_command "$pane_id" tail 60 0.25 || fail "tail did not start before auto-capture save"
+  send_until_pane_command "$pane_id" "tail -f $(printf '%q' "$log_path")" tail \
+    || fail "tail did not start before auto-capture save"
   for i in $(seq 1 30); do
     printf 'stream-%02d\n' "$i" >>"$log_path"
   done
@@ -1809,8 +1830,8 @@ test_interrupt_restored_tail_returns_to_shell() {
 
   tmux new-session -d -s work -c "$case_root/src"
   pane_id="$(tmux list-panes -t work -F '#{pane_id}' | head -n 1)"
-  tmux send-keys -t "$pane_id" "tail -f $(printf '%q' "$log_path")" C-m
-  wait_for_pane_command "$pane_id" tail 60 0.25 || fail "tail did not start before save for interrupt test"
+  send_until_pane_command "$pane_id" "tail -f $(printf '%q' "$log_path")" tail \
+    || fail "tail did not start before save for interrupt test"
   "$save_state" --reason test-interrupt-restored-tail
 
   tmux kill-server
@@ -1840,8 +1861,8 @@ test_restored_autorun_command_not_added_to_zsh_history() {
 
   tmux new-session -d -s work -c "$case_root/src"
   pane_id="$(tmux list-panes -t work -F '#{pane_id}' | head -n 1)"
-  tmux send-keys -t "$pane_id" " tail -f $(printf '%q' "$log_path")" C-m
-  wait_for_pane_command "$pane_id" tail 60 0.25 || fail "tail did not start before save for history suppression test"
+  send_until_pane_command "$pane_id" " tail -f $(printf '%q' "$log_path")" tail \
+    || fail "tail did not start before save for history suppression test"
   "$save_state" --reason test-restored-autorun-history-suppression
 
   tmux kill-server
@@ -1982,8 +2003,8 @@ test_three_window_mixed_restore_scenario() {
   wait_for_nvim_expr "$nvim_socket_two" 'line(".")' "7" || fail "window2 pane1 nvim did not move to line 7"
   "$repo_root/send_to_nvim/register_nvim_instance.sh" "$window2_pane1" "$nvim_socket_two" "$nvim_pid_two" "$dir_gamma"
 
-  tmux send-keys -t "$window1_pane2" "cd $(printf '%q' "$dir_beta") && tail -f $(printf '%q' "$file_beta")" C-m
-  wait_for_pane_command "$window1_pane2" tail 60 0.25 || fail "window1 pane2 did not start tail before save"
+  send_until_pane_command "$window1_pane2" "cd $(printf '%q' "$dir_beta") && tail -f $(printf '%q' "$file_beta")" tail \
+    || fail "window1 pane2 did not start tail before save"
   for i in $(seq 1 15); do
     printf 'beta-stream-%02d\n' "$i" >>"$file_beta"
   done
@@ -1991,8 +2012,8 @@ test_three_window_mixed_restore_scenario() {
   tmux send-keys -t "$window2_pane2" "cd $(printf '%q' "$dir_gamma") && ls" C-m
   sleep 1
 
-  tmux send-keys -t "$window3_pane1" "cd $(printf '%q' "$dir_delta") && tail -f $(printf '%q' "$file_delta")" C-m
-  wait_for_pane_command "$window3_pane1" tail 60 0.25 || fail "window3 pane1 did not start tail before save"
+  send_until_pane_command "$window3_pane1" "cd $(printf '%q' "$dir_delta") && tail -f $(printf '%q' "$file_delta")" tail \
+    || fail "window3 pane1 did not start tail before save"
   for i in $(seq 1 12); do
     printf 'delta-stream-%02d\n' "$i" >>"$file_delta"
   done
@@ -2099,8 +2120,8 @@ test_two_window_layout_restore_scenario() {
   wait_for_nvim_expr "$nvim_socket_two" 'line(".")' "6" || fail "window2 pane1 nvim did not move to line 6"
   "$repo_root/send_to_nvim/register_nvim_instance.sh" "$window2_pane1" "$nvim_socket_two" "$nvim_pid_two" "$nvim_dir"
 
-  tmux send-keys -t "$window1_pane2" "cd $(printf '%q' "$tail_dir") && tail -f $(printf '%q' "$tail_file")" C-m
-  wait_for_pane_command "$window1_pane2" tail 60 0.25 || fail "window1 pane2 did not start tail before save"
+  send_until_pane_command "$window1_pane2" "cd $(printf '%q' "$tail_dir") && tail -f $(printf '%q' "$tail_file")" tail \
+    || fail "window1 pane2 did not start tail before save"
   for i in $(seq 1 10); do
     printf 'tail-stream-%02d\n' "$i" >>"$tail_file"
   done
@@ -2177,11 +2198,11 @@ test_auto_capture_mixed_running_and_blank_panes() {
   unapproved_pane="$(nth_pane_id work 2)"
   blank_pane="$(nth_pane_id work 3)"
 
-  tmux send-keys -t "$approved_pane" "tail -f $(printf '%q' "$approved_log")" C-m
-  wait_for_pane_command "$approved_pane" tail 60 0.25 || fail "approved pane did not start tail before save"
+  send_until_pane_command "$approved_pane" "tail -f $(printf '%q' "$approved_log")" tail \
+    || fail "approved pane did not start tail before save"
 
-  tmux send-keys -t "$unapproved_pane" "sleep 1000" C-m
-  wait_for_pane_command "$unapproved_pane" sleep 60 0.25 || fail "unapproved pane did not start sleep before save"
+  send_until_pane_command "$unapproved_pane" "sleep 1000" sleep \
+    || fail "unapproved pane did not start sleep before save"
 
   tmux send-keys -t "$blank_pane" 'printf "blank pane context\n"' C-m
   sleep 1
