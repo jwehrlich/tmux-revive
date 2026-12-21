@@ -393,8 +393,13 @@ EOF
 
   printf 'after\n' >>"$approved_log"
   wait_for_pane_text "$restored_approved" "after" 60 0.25 || fail "approved auto-captured tail output did not resume after restore"
-  wait_for_pane_command "$restored_unapproved" zsh 60 0.25 || fail "unapproved pane did not return to zsh after restore"
-  wait_for_pane_command "$restored_blank" zsh 60 0.25 || fail "blank pane did not return to zsh after restore"
+  # No zsh environment is set up in this case, so the panes come back to
+  # whatever the login shell is -- bash on a CI runner.
+  expected_shell="$(basename "${SHELL:-/bin/sh}")"
+  wait_for_pane_command "$restored_unapproved" "$expected_shell" 60 0.25 \
+    || fail "unapproved pane did not return to the shell after restore"
+  wait_for_pane_command "$restored_blank" "$expected_shell" 60 0.25 \
+    || fail "blank pane did not return to the shell after restore"
 
   approved_capture="$(tmux capture-pane -p -S -60 -t "$restored_approved")"
   unapproved_capture="$(tmux capture-pane -p -S -60 -t "$restored_unapproved")"
