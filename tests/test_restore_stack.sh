@@ -3374,6 +3374,16 @@ test_retention_boundary_values() {
   export TMUX_REVIVE_RETENTION_MANUAL_AGE_DAYS=0
   "$save_state" --reason "retention-trigger"
 
+  # save-state.sh prunes in a background subshell, so the count can still
+  # include the snapshot that is about to be removed.  tests/retention.bats
+  # waits the same way.
+  local attempts=0
+  while [ "$attempts" -lt 50 ]; do
+    count_after="$(find "$snapshots_root" -name manifest.json | wc -l | tr -d ' ')"
+    [ "$count_after" -ge "$count_before" ] || break
+    sleep 0.2
+    attempts=$((attempts + 1))
+  done
   count_after="$(find "$snapshots_root" -name manifest.json | wc -l | tr -d ' ')"
   [ "$count_after" -le "$count_before" ] || fail "retention policy did not prune (before=$count_before after=$count_after)"
   unset TMUX_REVIVE_RETENTION_MANUAL_COUNT TMUX_REVIVE_RETENTION_MANUAL_AGE_DAYS
