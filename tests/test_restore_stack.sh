@@ -2650,7 +2650,12 @@ test_manual_save_emits_tmux_feedback() {
 test_bind_save_key_triggers_manual_save() {
   setup_case "bind-save-key"
   tmux new-session -d -s work
-  latest_path="$(tmux_revive_latest_path)"
+  # The keybinding below passes TMUX_REVIVE_SOCKET_PATH, exactly as revive.tmux
+  # does, so the save runs with the server name derived and writes under
+  # snapshots/<host>/<server>/.  Resolve the expected path in that same
+  # context rather than this one, which has no server name set.
+  latest_path="$(TMUX_REVIVE_TMUX_SERVER="$socket_name" bash -c \
+    'source "$1/lib/state-common.sh"; tmux_revive_latest_path' _ "$tmux_revive_dir")"
   rm -f "$latest_path" "$TMUX_TEST_COMMAND_LOG"
 
   tmux bind-key S run-shell -b "TMUX_REVIVE_SOCKET_PATH=#{socket_path} $tmux_revive_dir/save-state.sh --reason manual"
@@ -2689,7 +2694,7 @@ EOF
   fi
 
   wait_for_file "$latest_path" 80 0.25 \
-    || fail "bind save key did not create latest snapshot (expected=[$latest_path] state_root=[$TMUX_REVIVE_STATE_ROOT] found=[$(find "$TMUX_REVIVE_STATE_ROOT" -name 'latest.json' 2>/dev/null | tr '\n' ',')] cmdlog=[$(tail -c 300 "$TMUX_TEST_COMMAND_LOG" 2>/dev/null | tr '\n' '|')])"
+    || fail "bind save key did not create latest snapshot (expected=[$latest_path])"
   wait_for_file "$TMUX_TEST_COMMAND_LOG" 80 0.25 || fail "bind save key did not emit tmux command log"
   command_log="$(cat "$TMUX_TEST_COMMAND_LOG")"
   assert_contains "$command_log" "display-message tmux-revive: saved snapshot" "bind save key emits tmux feedback message"

@@ -124,11 +124,8 @@ tmux_revive_profiles_root() {
   printf '%s/profiles\n' "$(tmux_revive_install_root)"
 }
 
-tmux_revive_socket_key() {
-  if [ -n "${TMUX_REVIVE_TMUX_SERVER:-}" ]; then
-    printf '%s\n' "$TMUX_REVIVE_TMUX_SERVER"
-    return 0
-  fi
+# The tmux socket this invocation is about.
+tmux_revive_socket_path() {
   local socket_path
   # Reject unexpanded tmux format strings (e.g. literal "#{socket_path}")
   if [ -n "${TMUX_REVIVE_SOCKET_PATH:-}" ] && [ "${TMUX_REVIVE_SOCKET_PATH#\#\{}" = "$TMUX_REVIVE_SOCKET_PATH" ]; then
@@ -139,19 +136,35 @@ tmux_revive_socket_key() {
   if [ -z "${socket_path:-}" ]; then
     socket_path="$(tmux display-message -p '#{socket_path}' 2>/dev/null || printf 'default')"
   fi
-  # Apply the same rule the source-time block above uses when it can see the
-  # socket path: a named server keys by its name.  Without this, one server
-  # gets two runtime directories depending on whether the caller knew the
-  # socket path up front (autosave-tick.sh exports it before sourcing this
-  # file, so it keys by name) or discovered it here (save-state.sh keys by
-  # path) -- and a notice written through one is invisible through the other.
-  local socket_name
-  socket_name="$(basename "$socket_path")"
-  if [ -n "$socket_name" ] && [ "$socket_name" != "default" ]; then
-    printf '%s\n' "$socket_name"
+  printf '%s\n' "$socket_path"
+}
+
+# The server's short name, or nothing for the default server.
+#
+# Derived lazily, so it does not matter whether the socket path happened to be
+# in the environment when this file was sourced.  It usually is for a child of
+# a keybinding (revive.tmux passes it) and is not for a plain CLI invocation --
+# and when the two disagreed, one server ended up with two sets of directories:
+# save-state.sh wrote snapshots under snapshots/<host>/<name>/ while a reader
+# with no name in its environment looked in snapshots/<host>/.
+tmux_revive_server_name() {
+  if [ -n "${TMUX_REVIVE_TMUX_SERVER:-}" ]; then
+    printf '%s\n' "$TMUX_REVIVE_TMUX_SERVER"
     return 0
   fi
-  printf '%s\n' "$socket_path" | tr '/: ' '___'
+  local socket_name
+  socket_name="$(basename "$(tmux_revive_socket_path)")"
+  [ -n "$socket_name" ] && [ "$socket_name" != "default" ] || return 1
+  printf '%s\n' "$socket_name"
+}
+
+tmux_revive_socket_key() {
+  local server_name
+  if server_name="$(tmux_revive_server_name)"; then
+    printf '%s\n' "$server_name"
+    return 0
+  fi
+  printf '%s\n' "$(tmux_revive_socket_path)" | tr '/: ' '___'
 }
 
 tmux_revive_runtime_dir() {
