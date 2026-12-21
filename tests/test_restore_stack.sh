@@ -1811,12 +1811,24 @@ test_restored_autorun_command_not_added_to_zsh_history() {
 
   history_contents="$(cat "$history_probe")"
   if ! printf '%s' "$history_contents" | grep -qF "echo seeded-history"; then
-    # Say why, rather than just that: whether the restored shell is zsh at all,
-    # where it thinks its history lives, and what it actually loaded.
-    tmux send-keys -t "$restored_pane" \
-      "print -r -- \"DIAG shell=\$0 ZDOTDIR=\$ZDOTDIR HISTFILE=\$HISTFILE SAVEHIST=\$SAVEHIST HISTSIZE=\$HISTSIZE opts=\$(setopt | tr '\\n' ',')\" > $(printf '%q' "$history_probe.diag"); builtin fc -R \"\$HISTFILE\"; print -r -- \"AFTER_FC rc=\$? n=\$(builtin fc -ln 1 2>&1 | wc -l)\" >> $(printf '%q' "$history_probe.diag")" C-m
-    wait_for_file "$history_probe.diag" 20 0.25 || true
-    fail "seeded zsh history remains available after interrupt: probe=[$history_contents] diag=[$(cat "$history_probe.diag" 2>/dev/null)] seedfile=[$(cat "$zdotdir/.zsh_history" 2>/dev/null)]"
+    # Say why, rather than just that.  Written as a script so the pane runs it
+    # verbatim -- quoting this inline through send-keys is how the last attempt
+    # lost half the output.
+    cat >"$case_root/diag.zsh" <<DIAGEOF
+{
+  print -r -- "shell=\$0 ZDOTDIR=\$ZDOTDIR HISTFILE=\$HISTFILE"
+  print -r -- "HISTSIZE=\$HISTSIZE SAVEHIST=\$SAVEHIST"
+  print -r -- "histfile_exists=\$([[ -f \$HISTFILE ]] && echo yes || echo no)"
+  print -r -- "before_count=\$(builtin fc -ln 1 2>/dev/null | wc -l)"
+  builtin fc -R "\$HISTFILE"
+  print -r -- "fc_R_rc=\$?"
+  print -r -- "after_count=\$(builtin fc -ln 1 2>/dev/null | wc -l)"
+  print -r -- "after_tail=\$(builtin fc -ln 1 2>/dev/null | tail -3 | tr '\\n' '|')"
+} > $(printf '%q' "$history_probe.diag") 2>&1
+DIAGEOF
+    tmux send-keys -t "$restored_pane" "source $(printf '%q' "$case_root/diag.zsh")" C-m
+    wait_for_file "$history_probe.diag" 40 0.25 || true
+    fail "seeded zsh history remains available after interrupt: probe=[$history_contents] diag=[$(tr '\n' ' ' <"$history_probe.diag" 2>/dev/null)]"
   fi
   assert_not_contains "$history_contents" "tail -f $log_path" "restore auto-run command not added to zsh history"
 
