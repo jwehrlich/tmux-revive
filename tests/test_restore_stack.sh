@@ -1824,8 +1824,9 @@ test_restored_autorun_command_not_added_to_zsh_history() {
   wait_for_pane_text "$restored_pane" "probe-before-history-check" 60 0.25 || fail "restored tail output did not resume before history suppression check"
   tmux send-keys -t "$restored_pane" C-c
   wait_for_pane_command "$restored_pane" zsh 60 0.25 || fail "restored pane did not return to zsh before history check"
-  tmux send-keys -t "$restored_pane" "fc -ln 1 > $(printf '%q' "$history_probe")" C-m
-  wait_for_file_content "$history_probe" 60 0.25 || fail "history probe file was not created"
+  tmux send-keys -t "$restored_pane" "fc -ln 1 > $(printf '%q' "$history_probe") 2>&1" C-m
+  wait_for_file_content "$history_probe" 60 0.25 \
+    || fail "history probe produced nothing (exists=$([ -f "$history_probe" ] && echo yes || echo no), contents=[$(cat "$history_probe" 2>/dev/null)], histfile=[$(cat "$zdotdir/.zsh_history" 2>/dev/null | tr '\n' '|')])"
 
   history_contents="$(cat "$history_probe")"
   assert_contains "$history_contents" "echo seeded-history" \
