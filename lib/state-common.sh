@@ -139,6 +139,18 @@ tmux_revive_socket_key() {
   if [ -z "${socket_path:-}" ]; then
     socket_path="$(tmux display-message -p '#{socket_path}' 2>/dev/null || printf 'default')"
   fi
+  # Apply the same rule the source-time block above uses when it can see the
+  # socket path: a named server keys by its name.  Without this, one server
+  # gets two runtime directories depending on whether the caller knew the
+  # socket path up front (autosave-tick.sh exports it before sourcing this
+  # file, so it keys by name) or discovered it here (save-state.sh keys by
+  # path) -- and a notice written through one is invisible through the other.
+  local socket_name
+  socket_name="$(basename "$socket_path")"
+  if [ -n "$socket_name" ] && [ "$socket_name" != "default" ]; then
+    printf '%s\n' "$socket_name"
+    return 0
+  fi
   printf '%s\n' "$socket_path" | tr '/: ' '___'
 }
 
