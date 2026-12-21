@@ -2656,12 +2656,19 @@ test_bind_save_key_triggers_manual_save() {
   tmux bind-key S run-shell -b "TMUX_REVIVE_SOCKET_PATH=#{socket_path} $tmux_revive_dir/save-state.sh --reason manual"
   cat >"$case_root/bind-save.expect" <<EOF
 #!/usr/bin/expect -f
-set timeout 20
+set timeout 30
 log_user 0
 spawn $real_tmux -f /dev/null -L $socket_name attach-session -t work
-after 500
+# Wait for the client to draw before sending anything. A fixed delay can
+# elapse before the client has attached on a slow runner, and the prefix key
+# is then sent into nothing.
+expect {
+  -re {.} {}
+  timeout { exit 1 }
+}
+after 1000
 send "\002S"
-after 1500
+after 3000
 send "\002d"
 expect eof
 EOF
