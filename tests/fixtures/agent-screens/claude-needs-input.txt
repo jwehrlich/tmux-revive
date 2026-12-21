@@ -1,0 +1,9 @@
+● Reviewing src/pipeline.py
+
+  I can refactor the loader to reuse the existing interface.
+
+  Edit src/pipeline.py
+    + def load(path):
+    -     return _legacy_load(path)
+
+Do you want to make this edit to pipeline.py? (y/n)

@@ -1,0 +1,5 @@
+❯ summarise the diff
+
+● Three files changed; the loader now reuses the existing interface.
+
+❯
