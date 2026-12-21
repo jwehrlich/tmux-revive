@@ -2658,11 +2658,16 @@ test_bind_save_key_triggers_manual_save() {
 #!/usr/bin/expect -f
 set timeout 30
 log_user 0
+# A CI step has no TERM, and tmux refuses to attach without a usable one
+# ("open terminal failed: missing or unsuitable terminal"), so the client
+# never comes up and the prefix key is sent into nothing.
+set env(TERM) "xterm-256color"
 spawn $real_tmux -f /dev/null -L $socket_name attach-session -t work
-# Wait for the client to draw before sending anything. A fixed delay can
-# elapse before the client has attached on a slow runner, and the prefix key
-# is then sent into nothing.
+# Wait for the client to draw before sending anything: a fixed delay can
+# elapse before it has attached on a slow runner. Report an attach failure
+# rather than silently sending keys nowhere.
 expect {
+  -re {terminal|no sessions|not a terminal|error} { exit 2 }
   -re {.} {}
   timeout { exit 1 }
 }
@@ -2679,7 +2684,9 @@ EOF
     printf 'SKIP: bind-save-key (expect not installed)\n'
     return 0
   fi
-  "$case_root/bind-save.expect"
+  if ! "$case_root/bind-save.expect"; then
+    fail "the expect client could not attach (exit $?)"
+  fi
 
   wait_for_file "$latest_path" 80 0.25 || fail "bind save key did not create latest snapshot"
   wait_for_file "$TMUX_TEST_COMMAND_LOG" 80 0.25 || fail "bind save key did not emit tmux command log"
