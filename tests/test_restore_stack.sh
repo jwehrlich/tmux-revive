@@ -1275,7 +1275,7 @@ test_restore_by_session_name_falls_back_to_older_snapshot() {
   wait_for_session work || fail "work session did not restore from older snapshot fallback"
   wait_for_file "$TMUX_TEST_ATTACH_LOG" || fail "attach log missing for older snapshot fallback restore"
   attach_cmd="$(cat "$TMUX_TEST_ATTACH_LOG")"
-  assert_contains "$attach_cmd" "attach-session -t work" "older snapshot fallback attach target"
+  assert_contains "$attach_cmd" "attach-session -t =work" "older snapshot fallback attach target"
   pass "restore-by-session-name-falls-back-to-older-snapshot"
 }
 
@@ -1314,6 +1314,12 @@ test_partial_snapshot_restore_with_existing_session() {
   tmux kill-server
 
   tmux new-session -d -s beta
+  # Name the window explicitly.  With automatic-rename on (the default once
+  # kill-server has reset the options), a brand new window reports its name as
+  # "tmux" until the shell settles to "zsh" -- so a baseline captured here
+  # would differ from the same window read after the restore for reasons that
+  # have nothing to do with the restore.
+  tmux rename-window -t beta: beta-live
   beta_live_summary_before="$(tmux list-windows -t beta -F '#{window_index}:#{window_panes}:#{window_name}')"
 
   output="$("$restore_state" --yes 2>&1)"
@@ -1379,7 +1385,7 @@ test_attach() {
 
   wait_for_file "$TMUX_TEST_ATTACH_LOG" || fail "attach log was not created"
   attach_cmd="$(cat "$TMUX_TEST_ATTACH_LOG")"
-  assert_contains "$attach_cmd" "attach-session -t work" "attach target"
+  assert_contains "$attach_cmd" "attach-session -t =work" "attach target"
   [ ! -f "$TMUX_TEST_SWITCH_LOG" ] || fail "attach restore switched another tmux client unexpectedly"
   pass "attach"
 }
@@ -1937,7 +1943,7 @@ test_three_window_mixed_restore_scenario() {
 
   wait_for_file "$TMUX_TEST_ATTACH_LOG" || fail "attach log was not created for mixed restore scenario"
   attach_cmd="$(cat "$TMUX_TEST_ATTACH_LOG")"
-  assert_contains "$attach_cmd" "attach-session -t $session_name" "mixed restore attach target"
+  assert_contains "$attach_cmd" "attach-session -t =$session_name" "mixed restore attach target"
   wait_for_session "$session_name" || fail "session $session_name did not restore in mixed scenario"
 
   window_summary="$(tmux list-windows -t "$session_name" -F 'window=#{window_index} panes=#{window_panes} name=#{window_name}')"
@@ -2047,7 +2053,7 @@ test_two_window_layout_restore_scenario() {
 
   wait_for_file "$TMUX_TEST_ATTACH_LOG" || fail "attach log was not created for two-window layout scenario"
   attach_cmd="$(cat "$TMUX_TEST_ATTACH_LOG")"
-  assert_contains "$attach_cmd" "attach-session -t $session_name" "two-window layout attach target"
+  assert_contains "$attach_cmd" "attach-session -t =$session_name" "two-window layout attach target"
   wait_for_session "$session_name" || fail "session $session_name did not restore in two-window layout scenario"
 
   window_summary="$(tmux list-windows -t "$session_name" -F 'window=#{window_index} panes=#{window_panes} name=#{window_name}')"
@@ -2481,7 +2487,7 @@ test_new_session_prompt_attach_replaces_transient_session() {
   fi
 
   attach_log_contents="$(cat "$TMUX_TEST_ATTACH_LOG")"
-  assert_contains "$attach_log_contents" "attach-session -t work" "new-session prompt attach target"
+  assert_contains "$attach_log_contents" "attach-session -t =work" "new-session prompt attach target"
 
   unset TMUX_TEST_POPUP_EXECUTE
   unset TMUX_TEST_POPUP_INPUT
@@ -2566,7 +2572,7 @@ test_fresh_tmux_restore_prompt_no_collision() {
   fi
 
   attach_log_contents="$(cat "$TMUX_TEST_ATTACH_LOG")"
-  assert_contains "$attach_log_contents" "attach-session -t mywork" "no-collision attach target"
+  assert_contains "$attach_log_contents" "attach-session -t =mywork" "no-collision attach target"
 
   unset TMUX_TEST_POPUP_EXECUTE
   unset TMUX_TEST_POPUP_INPUT
