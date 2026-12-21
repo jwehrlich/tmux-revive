@@ -2688,7 +2688,8 @@ EOF
     fail "the expect client could not attach (exit $?)"
   fi
 
-  wait_for_file "$latest_path" 80 0.25 || fail "bind save key did not create latest snapshot"
+  wait_for_file "$latest_path" 80 0.25 \
+    || fail "bind save key did not create latest snapshot (expected=[$latest_path] state_root=[$TMUX_REVIVE_STATE_ROOT] found=[$(find "$TMUX_REVIVE_STATE_ROOT" -name 'latest.json' 2>/dev/null | tr '\n' ',')] cmdlog=[$(tail -c 300 "$TMUX_TEST_COMMAND_LOG" 2>/dev/null | tr '\n' '|')])"
   wait_for_file "$TMUX_TEST_COMMAND_LOG" 80 0.25 || fail "bind save key did not emit tmux command log"
   command_log="$(cat "$TMUX_TEST_COMMAND_LOG")"
   assert_contains "$command_log" "display-message tmux-revive: saved snapshot" "bind save key emits tmux feedback message"
