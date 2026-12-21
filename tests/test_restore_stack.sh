@@ -88,6 +88,24 @@ wait_for_file() {
   return 1
 }
 
+# Wait for a file to exist *and* be non-empty.  A shell redirect creates the
+# file before it writes anything, so waiting on existence alone can hand back
+# an empty file on a fast machine -- which reads as "the command produced no
+# output" rather than "we looked too early".
+wait_for_file_content() {
+  local path="$1"
+  local attempts="${2:-50}"
+  local delay="${3:-0.2}"
+  local i
+
+  for ((i = 0; i < attempts; i++)); do
+    [ -s "$path" ] && return 0
+    sleep "$delay"
+  done
+
+  return 1
+}
+
 wait_for_jq_value() {
   local path="$1"
   local jq_expr="$2"
@@ -1807,29 +1825,11 @@ test_restored_autorun_command_not_added_to_zsh_history() {
   tmux send-keys -t "$restored_pane" C-c
   wait_for_pane_command "$restored_pane" zsh 60 0.25 || fail "restored pane did not return to zsh before history check"
   tmux send-keys -t "$restored_pane" "fc -ln 1 > $(printf '%q' "$history_probe")" C-m
-  wait_for_file "$history_probe" 60 0.25 || fail "history probe file was not created"
+  wait_for_file_content "$history_probe" 60 0.25 || fail "history probe file was not created"
 
   history_contents="$(cat "$history_probe")"
-  if ! printf '%s' "$history_contents" | grep -qF "echo seeded-history"; then
-    # Say why, rather than just that.  Written as a script so the pane runs it
-    # verbatim -- quoting this inline through send-keys is how the last attempt
-    # lost half the output.
-    cat >"$case_root/diag.zsh" <<DIAGEOF
-{
-  print -r -- "shell=\$0 ZDOTDIR=\$ZDOTDIR HISTFILE=\$HISTFILE"
-  print -r -- "HISTSIZE=\$HISTSIZE SAVEHIST=\$SAVEHIST"
-  print -r -- "histfile_exists=\$([[ -f \$HISTFILE ]] && echo yes || echo no)"
-  print -r -- "before_count=\$(builtin fc -ln 1 2>/dev/null | wc -l)"
-  builtin fc -R "\$HISTFILE"
-  print -r -- "fc_R_rc=\$?"
-  print -r -- "after_count=\$(builtin fc -ln 1 2>/dev/null | wc -l)"
-  print -r -- "after_tail=\$(builtin fc -ln 1 2>/dev/null | tail -3 | tr '\\n' '|')"
-} > $(printf '%q' "$history_probe.diag") 2>&1
-DIAGEOF
-    tmux send-keys -t "$restored_pane" "source $(printf '%q' "$case_root/diag.zsh")" C-m
-    wait_for_file "$history_probe.diag" 40 0.25 || true
-    fail "seeded zsh history remains available after interrupt: probe=[$history_contents] diag=[$(tr '\n' ' ' <"$history_probe.diag" 2>/dev/null)]"
-  fi
+  assert_contains "$history_contents" "echo seeded-history" \
+    "seeded zsh history remains available after interrupt (probe=[$history_contents])"
   assert_not_contains "$history_contents" "tail -f $log_path" "restore auto-run command not added to zsh history"
 
   restore_test_shell_env
@@ -1876,7 +1876,7 @@ test_restored_nvim_command_not_added_to_zsh_history() {
   restored_pane="$(tmux list-panes -t work -F '#{pane_id}' | head -n 1)"
   wait_for_pane_command "$restored_pane" zsh 60 0.25 || fail "restored nvim pane did not return to zsh after shim exit"
   tmux send-keys -t "$restored_pane" "fc -ln 1 > $(printf '%q' "$history_probe")" C-m
-  wait_for_file "$history_probe" 60 0.25 || fail "nvim history probe file was not created"
+  wait_for_file_content "$history_probe" 60 0.25 || fail "nvim history probe file was not created"
 
   history_contents="$(cat "$history_probe")"
   assert_contains "$history_contents" "echo seeded-history" "seeded zsh history remains available after nvim restore"
@@ -2392,7 +2392,7 @@ test_restored_zsh_uses_shared_history_file() {
 
   restored_pane="$(tmux list-panes -t work -F '#{pane_id}' | head -n 1)"
   tmux send-keys -t "$restored_pane" "fc -ln 1 | grep -F 'echo from-restored-history' > $(printf '%q' "$history_probe")" C-m
-  wait_for_file "$history_probe" 60 0.25 || fail "restored zsh did not expose shared history file"
+  wait_for_file_content "$history_probe" 60 0.25 || fail "restored zsh did not expose shared history file"
   assert_contains "$(cat "$history_probe")" "echo from-restored-history" "restored zsh history content"
 
   restore_test_shell_env
