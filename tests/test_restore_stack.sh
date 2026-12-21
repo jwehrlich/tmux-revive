@@ -121,8 +121,43 @@ send_until_file_content() {
   local i
 
   for ((i = 0; i < attempts; i++)); do
-    tmux send-keys -t "$pane" "$command" C-m
+    send_line "$pane" "$command"
     wait_for_file_content "$path" 12 0.25 && return 0
+  done
+
+  return 1
+}
+
+# Type a command into a pane and press Enter only once the text has landed.
+#
+# The first keystroke can be swallowed while a pane's shell is still bringing
+# its line editor up: proven in this suite, where `fc -ln 1` arrived as
+# `c -ln 1`. For a command that exits immediately there is no foreground state
+# to wait for afterwards, so the typing itself has to be verified. A leading
+# space is preserved, which matters where hist_ignore_space is the point.
+send_line() {
+  local pane="$1"
+  local command="$2"
+  local attempts="${3:-20}"
+  local i
+
+  local needle haystack
+  # Compare with all whitespace removed: a long command wraps in a narrow
+  # split pane, and capture-pane reports each display line separately.
+  needle="$(printf '%s' "$command" | tr -d '[:space:]')"
+
+  for ((i = 0; i < attempts; i++)); do
+    tmux send-keys -t "$pane" "$command"
+    haystack="$(tmux capture-pane -p -t "$pane" | tr -d '[:space:]')"
+    case "$haystack" in
+      *"$needle"*)
+        tmux send-keys -t "$pane" C-m
+        return 0
+        ;;
+    esac
+    # Clear the partial line and type it again.
+    tmux send-keys -t "$pane" C-u
+    sleep 0.2
   done
 
   return 1
@@ -141,7 +176,7 @@ send_until_pane_command() {
   local i
 
   for ((i = 0; i < attempts; i++)); do
-    tmux send-keys -t "$pane" "$command" C-m
+    send_line "$pane" "$command" || continue
     wait_for_pane_command "$pane" "$expected" 20 0.25 && return 0
     tmux send-keys -t "$pane" C-c
   done
@@ -2009,7 +2044,7 @@ test_three_window_mixed_restore_scenario() {
     printf 'beta-stream-%02d\n' "$i" >>"$file_beta"
   done
 
-  tmux send-keys -t "$window2_pane2" "cd $(printf '%q' "$dir_gamma") && ls" C-m
+  send_line "$window2_pane2" "cd $(printf '%q' "$dir_gamma") && ls"
   sleep 1
 
   send_until_pane_command "$window3_pane1" "cd $(printf '%q' "$dir_delta") && tail -f $(printf '%q' "$file_delta")" tail \
@@ -2126,7 +2161,7 @@ test_two_window_layout_restore_scenario() {
     printf 'tail-stream-%02d\n' "$i" >>"$tail_file"
   done
 
-  tmux send-keys -t "$window2_pane2" "cd $(printf '%q' "$ls_dir") && ls" C-m
+  send_line "$window2_pane2" "cd $(printf '%q' "$ls_dir") && ls"
   sleep 1
 
   "$save_state" --reason test-two-window-layout-restore-scenario
@@ -2261,7 +2296,7 @@ test_restore_preserves_pane_cwd() {
 
   tmux new-session -d -s work -c "$desired_dir"
   restored_pane="$(tmux list-panes -t work -F '#{pane_id}' | head -n 1)"
-  tmux send-keys -t "$restored_pane" "cd $(printf '%q' "$desired_dir")" C-m
+  send_line "$restored_pane" "cd $(printf '%q' "$desired_dir")"
   wait_for_pane_path "$restored_pane" "$desired_dir" 60 0.25 || fail "test setup did not converge to desired cwd before save"
   "$save_state" --reason test-pane-cwd
 
@@ -2383,9 +2418,9 @@ test_multi_pane_distinct_cwds_restore() {
   pane_b="$(nth_pane_id work 2)"
   pane_c="$(nth_pane_id work 3)"
 
-  tmux send-keys -t "$pane_a" "cd $(printf '%q' "$dir_a")" C-m
-  tmux send-keys -t "$pane_b" "cd $(printf '%q' "$dir_b")" C-m
-  tmux send-keys -t "$pane_c" "cd $(printf '%q' "$dir_c")" C-m
+  send_line "$pane_a" "cd $(printf '%q' "$dir_a")"
+  send_line "$pane_b" "cd $(printf '%q' "$dir_b")"
+  send_line "$pane_c" "cd $(printf '%q' "$dir_c")"
   wait_for_pane_path "$pane_a" "$dir_a" 80 0.25 || fail "pane_a did not converge to dir_a before save"
   wait_for_pane_path "$pane_b" "$dir_b" 80 0.25 || fail "pane_b did not converge to dir_b before save"
   wait_for_pane_path "$pane_c" "$dir_c" 80 0.25 || fail "pane_c did not converge to dir_c before save"
@@ -3213,7 +3248,7 @@ test_pane_history_capture_is_bounded() {
   for i in $(seq 1 700); do
     printf 'line-%03d\n' "$i" >>"$output_file"
   done
-  tmux send-keys -t "$pane_id" "cat $(printf '%q' "$output_file")" C-m
+  send_line "$pane_id" "cat $(printf '%q' "$output_file")"
   wait_for_pane_text "$pane_id" "line-700" 60 0.25 || fail "large output did not reach pane before save"
 
   "$save_state" --reason bounded-history-test
