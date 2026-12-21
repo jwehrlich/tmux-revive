@@ -398,7 +398,13 @@ EOF
     printf '%s\n' "$history_seed" >"$zdotdir/.zsh_history"
   fi
   export ZDOTDIR="$zdotdir"
-  export SHELL="$(command -v zsh || printf '/bin/zsh')"
+  # Without zsh, SHELL would point at a binary that does not exist and the
+  # pane would simply never start -- surfacing 15 seconds later as a confusing
+  # "pane did not return to zsh" timeout.
+  if ! command -v zsh >/dev/null 2>&1; then
+    fail "zsh is required for this test but is not installed"
+  fi
+  export SHELL="$(command -v zsh)"
 }
 
 latest_manifest() {
