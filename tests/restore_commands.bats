@@ -409,9 +409,9 @@ EOF
 
   assert_contains "$approved_capture" "after" "approved auto-captured tail output after restore"
   assert_contains "$unapproved_capture" "sleep 1000" "unapproved running command preloaded exactly"
-  assert_eq "zsh" "$unapproved_current_command" "unapproved pane did not auto-run exact command"
+  assert_eq "$expected_shell" "$unapproved_current_command" "unapproved pane did not auto-run exact command"
   assert_contains "$blank_capture" "blank pane context" "blank pane transcript restored"
   assert_not_contains "$blank_capture" "sleep 1000" "blank pane does not inherit unapproved command"
   assert_not_contains "$blank_capture" "tail -f " "blank pane does not inherit approved command"
-  assert_eq "zsh" "$blank_current_command" "blank pane restored to shell"
+  assert_eq "$expected_shell" "$blank_current_command" "blank pane restored to shell"
 }
