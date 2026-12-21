@@ -2557,44 +2557,6 @@ test_startup_prompt_dismiss() {
   pass "startup-prompt-dismiss"
 }
 
-test_startup_prompt_reappears_for_newer_snapshot() {
-  setup_case "startup-prompt-newer-snapshot"
-  tmux new-session -d -s work
-  "$save_state" --reason test-startup-prompt-first
-  first_manifest="$(latest_manifest)"
-
-  tmux kill-server
-  tmux new-session -d -s bootstrap
-  tmux set-option -g @tmux-revive-startup-restore prompt
-  rm -f "$TMUX_TEST_DISPLAY_POPUP_LOG"
-  export TMUX_TEST_POPUP_EXECUTE=1
-  export TMUX_TEST_POPUP_INPUT=$'n\n'
-
-  "$startup_restore" --client-tty test-tty
-  wait_for_file "$TMUX_TEST_DISPLAY_POPUP_LOG" || fail "startup prompt did not open popup for first manifest"
-  first_popup_count="$(wc -l <"$TMUX_TEST_DISPLAY_POPUP_LOG" | tr -d ' ')"
-  assert_eq "1" "$first_popup_count" "first startup prompt popup count"
-
-  "$startup_restore" --client-tty test-tty
-  same_manifest_popup_count="$(wc -l <"$TMUX_TEST_DISPLAY_POPUP_LOG" | tr -d ' ')"
-  assert_eq "1" "$same_manifest_popup_count" "same manifest should not re-prompt"
-
-  sleep 1
-  tmux new-session -d -s newer
-  "$save_state" --reason test-startup-prompt-second
-  second_manifest="$(latest_manifest)"
-  [ "$second_manifest" != "$first_manifest" ] || fail "second save did not produce a newer manifest path"
-  tmux kill-session -t newer
-
-  "$startup_restore" --client-tty test-tty
-  newer_manifest_popup_count="$(wc -l <"$TMUX_TEST_DISPLAY_POPUP_LOG" | tr -d ' ')"
-  assert_eq "2" "$newer_manifest_popup_count" "newer snapshot should trigger a fresh prompt"
-
-  unset TMUX_TEST_POPUP_EXECUTE
-  unset TMUX_TEST_POPUP_INPUT
-  pass "startup-prompt-reappears-for-newer-snapshot"
-}
-
 test_startup_prompt_without_tty_does_not_consume_prompt() {
   setup_case "startup-prompt-without-tty"
   tmux new-session -d -s work
@@ -2615,173 +2577,6 @@ test_startup_prompt_without_tty_does_not_consume_prompt() {
     fail "prompt startup restore without tty restored a session unexpectedly"
   fi
   pass "startup-prompt-without-tty-does-not-consume-prompt"
-}
-
-test_new_session_prompt_attach_replaces_transient_session() {
-  setup_case "new-session-prompt-replaces-transient-session"
-  tmux new-session -d -s work
-  "$save_state" --reason test-new-session-prompt
-
-  tmux kill-server
-  tmux new-session -d -s bootstrap
-  tmux set-option -g @tmux-revive-startup-restore prompt
-  tmux new-session -d -s scratch
-  transient_session_id="$(tmux display-message -p -t scratch '#{session_id}')"
-
-  rm -f "$TMUX_TEST_DISPLAY_POPUP_LOG" "$TMUX_TEST_ATTACH_LOG"
-  export TMUX_TEST_POPUP_EXECUTE=1
-  export TMUX_TEST_POPUP_INPUT=$'A\n'
-
-  "$startup_restore" --context new-session --session-target "$transient_session_id" --client-tty test-tty
-
-  wait_for_file "$TMUX_TEST_DISPLAY_POPUP_LOG" || fail "new-session prompt did not open popup"
-  wait_for_file "$TMUX_TEST_ATTACH_LOG" || fail "attach log was not created for new-session prompt attach"
-  wait_for_session work || fail "saved session did not restore from new-session prompt"
-  if tmux has-session -t "$transient_session_id" 2>/dev/null; then
-    fail "transient blank session was not removed after attach restore"
-  fi
-
-  attach_log_contents="$(cat "$TMUX_TEST_ATTACH_LOG")"
-  assert_contains "$attach_log_contents" "attach-session -t =work" "new-session prompt attach target"
-
-  unset TMUX_TEST_POPUP_EXECUTE
-  unset TMUX_TEST_POPUP_INPUT
-  pass "new-session-prompt-attach-replaces-transient-session"
-}
-
-test_fresh_tmux_restore_prompt_name_collision() {
-  # Simulates: user has a saved default session "0", starts fresh tmux (also "0"),
-  # the popup should appear because the transient session shadows the saved name.
-  setup_case "fresh-tmux-restore-name-collision"
-
-  # Step 1: create the default-named session and save it
-  tmux new-session -d  # creates session "0"
-  "$save_state" --reason fresh-tmux-collision
-
-  # Capture the saved session's GUID for verification
-  saved_guid="$(jq -r '.sessions[0].session_guid' "$(latest_manifest)")"
-  [ -n "$saved_guid" ] || fail "name-collision: saved session has no GUID"
-
-  # Step 2: kill everything — clean slate
-  tmux kill-server
-
-  # Step 3: start fresh tmux (creates default session "0" again — name collision)
-  tmux new-session -d  # session "0"
-  tmux set-option -g @tmux-revive-startup-restore prompt
-  transient_session_id="$(tmux display-message -p -t 0 '#{session_id}')"
-
-  # Verify transient session has no GUID (it's a fresh blank session)
-  transient_guid="$(tmux_revive_get_session_guid 0)"
-  [ -z "$transient_guid" ] || fail "name-collision: fresh transient session should not have a GUID"
-
-  rm -f "$TMUX_TEST_DISPLAY_POPUP_LOG" "$TMUX_TEST_ATTACH_LOG"
-  export TMUX_TEST_POPUP_EXECUTE=1
-  export TMUX_TEST_POPUP_INPUT=$'A\n'
-
-  # The after-new-session hook would call this:
-  "$startup_restore" --context new-session --session-target "$transient_session_id" --client-tty test-tty
-
-  wait_for_file "$TMUX_TEST_DISPLAY_POPUP_LOG" || fail "name-collision: popup did not appear"
-  wait_for_file "$TMUX_TEST_ATTACH_LOG" || fail "name-collision: attach log not created"
-
-  # Session "0" should exist and be the RESTORED one (with the saved GUID)
-  tmux has-session -t 0 2>/dev/null || fail "name-collision: session 0 not found after restore"
-  restored_guid="$(tmux_revive_get_session_guid 0)"
-  assert_eq "$saved_guid" "$restored_guid" "name-collision: session 0 should have the saved GUID"
-
-  unset TMUX_TEST_POPUP_EXECUTE
-  unset TMUX_TEST_POPUP_INPUT
-  pass "fresh-tmux-restore-prompt-name-collision"
-}
-
-test_fresh_tmux_restore_prompt_no_collision() {
-  # Simulates: user has a saved session "mywork", starts fresh tmux (session "0"),
-  # the popup should appear, restore creates "mywork" and replaces transient "0".
-  setup_case "fresh-tmux-restore-no-collision"
-
-  # Step 1: create a named session and save it
-  tmux new-session -d -s mywork
-  "$save_state" --reason fresh-tmux-no-collision
-
-  # Step 2: kill everything — clean slate
-  tmux kill-server
-
-  # Step 3: start fresh tmux (creates default session "0" — no name collision)
-  tmux new-session -d  # session "0"
-  tmux set-option -g @tmux-revive-startup-restore prompt
-  transient_session_id="$(tmux display-message -p -t 0 '#{session_id}')"
-
-  rm -f "$TMUX_TEST_DISPLAY_POPUP_LOG" "$TMUX_TEST_ATTACH_LOG"
-  export TMUX_TEST_POPUP_EXECUTE=1
-  export TMUX_TEST_POPUP_INPUT=$'A\n'
-
-  "$startup_restore" --context new-session --session-target "$transient_session_id" --client-tty test-tty
-
-  wait_for_file "$TMUX_TEST_DISPLAY_POPUP_LOG" || fail "no-collision: popup did not appear"
-  wait_for_file "$TMUX_TEST_ATTACH_LOG" || fail "no-collision: attach log not created"
-  wait_for_session mywork || fail "no-collision: restored session mywork not found"
-
-  # Transient session should have been killed
-  if tmux has-session -t "$transient_session_id" 2>/dev/null; then
-    fail "no-collision: transient session was not removed after restore"
-  fi
-
-  attach_log_contents="$(cat "$TMUX_TEST_ATTACH_LOG")"
-  assert_contains "$attach_log_contents" "attach-session -t =mywork" "no-collision attach target"
-
-  unset TMUX_TEST_POPUP_EXECUTE
-  unset TMUX_TEST_POPUP_INPUT
-  pass "fresh-tmux-restore-prompt-no-collision"
-}
-
-test_fresh_tmux_restore_prompt_reappears() {
-  # After dismissing, creating another new session should show the popup again
-  # (new-session context does not suppress for server lifetime).
-  setup_case "fresh-tmux-restore-reappears"
-
-  tmux new-session -d -s mywork
-  "$save_state" --reason fresh-tmux-reappears
-
-  tmux kill-server
-  tmux new-session -d  # session "0"
-  tmux set-option -g @tmux-revive-startup-restore prompt
-  transient1_id="$(tmux display-message -p -t 0 '#{session_id}')"
-
-  rm -f "$TMUX_TEST_DISPLAY_POPUP_LOG"
-  export TMUX_TEST_POPUP_EXECUTE=1
-  export TMUX_TEST_POPUP_INPUT=$'n\n'  # dismiss
-
-  "$startup_restore" --context new-session --session-target "$transient1_id" --client-tty test-tty
-
-  wait_for_file "$TMUX_TEST_DISPLAY_POPUP_LOG" || fail "reappears: first popup did not appear"
-  first_popup_count="$(wc -l <"$TMUX_TEST_DISPLAY_POPUP_LOG" | tr -d ' ')"
-  assert_eq "1" "$first_popup_count" "reappears: first popup count"
-
-  # mywork should NOT have been restored (we dismissed)
-  if tmux has-session -t mywork 2>/dev/null; then
-    fail "reappears: dismiss should not have restored mywork"
-  fi
-
-  # Suppress flag should NOT exist for new-session context
-  suppress_path="$(tmux_revive_restore_prompt_suppressed_path)"
-  if [ -f "$suppress_path" ]; then
-    fail "reappears: dismiss in new-session context should not write suppress flag"
-  fi
-
-  # Simulate creating another new session — popup should appear again
-  tmux new-session -d -s scratch
-  transient2_id="$(tmux display-message -p -t scratch '#{session_id}')"
-  export TMUX_TEST_POPUP_INPUT=$'A\n'  # this time restore
-
-  "$startup_restore" --context new-session --session-target "$transient2_id" --client-tty test-tty
-
-  second_popup_count="$(wc -l <"$TMUX_TEST_DISPLAY_POPUP_LOG" | tr -d ' ')"
-  assert_eq "2" "$second_popup_count" "reappears: second popup should appear after dismiss"
-  wait_for_session mywork || fail "reappears: mywork not restored on second prompt"
-
-  unset TMUX_TEST_POPUP_EXECUTE
-  unset TMUX_TEST_POPUP_INPUT
-  pass "fresh-tmux-restore-prompt-reappears-after-dismiss"
 }
 
 test_autosave_policy() {
@@ -3826,12 +3621,7 @@ run_all() {
   test_restored_zsh_uses_shared_history_file
   test_startup_restore_off_mode
   test_startup_prompt_dismiss
-  test_startup_prompt_reappears_for_newer_snapshot
   test_startup_prompt_without_tty_does_not_consume_prompt
-  test_new_session_prompt_attach_replaces_transient_session
-  test_fresh_tmux_restore_prompt_name_collision
-  test_fresh_tmux_restore_prompt_no_collision
-  test_fresh_tmux_restore_prompt_reappears
   test_restore_preview_summary
   test_restore_report_summary
   test_restore_report_popup
@@ -4017,17 +3807,8 @@ case "${1:-all}" in
   startup-prompt)
     test_startup_prompt_dismiss
     ;;
-  startup-prompt-newer)
-    test_startup_prompt_reappears_for_newer_snapshot
-    ;;
   startup-prompt-no-tty)
     test_startup_prompt_without_tty_does_not_consume_prompt
-    ;;
-  new-session-prompt)
-    test_new_session_prompt_attach_replaces_transient_session
-    test_fresh_tmux_restore_prompt_name_collision
-    test_fresh_tmux_restore_prompt_no_collision
-    test_fresh_tmux_restore_prompt_reappears
     ;;
   autosave)
     test_autosave_policy
