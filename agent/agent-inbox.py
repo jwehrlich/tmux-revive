@@ -498,6 +498,17 @@ class Tmux:
         self.call('select-pane', '-t', fresh.pane_id)
         return True
 
+    def send_key(self, pane_id: str, key) -> None:
+        """Forward one keypress to an agent's pane."""
+        argument = tmux_key_argument(key)
+        if argument is None:
+            return
+        kind, value = argument
+        if kind == 'literal':
+            self.call('send-keys', '-t', pane_id, '-l', '--', value)
+        else:
+            self.call('send-keys', '-t', pane_id, value)
+
     def hide_panel(self):
         if not self.panel_session:
             return
@@ -623,6 +634,9 @@ class Poller:
         self.runtime = runtime
         self.write_state = write_state
         self.sort_mode = sort_mode
+        # While a key is being typed into an agent the preview is the only
+        # feedback there is, so it is polled harder.
+        self.interactive = False
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.snapshot = Snapshot()
@@ -645,6 +659,9 @@ class Poller:
     def select(self, pane):
         with self.lock:
             self.selected = pane
+
+    def set_interactive(self, interactive: bool):
+        self.interactive = interactive
 
     def get(self):
         with self.lock:
@@ -730,7 +747,7 @@ class Poller:
                     result = ('', str(exc))
                 with self.lock:
                     self.previews[identity(pane)] = result
-            self.stop.wait(0.55)
+            self.stop.wait(INTERACT_PREVIEW_SECONDS if self.interactive else 0.55)
 
 
 def identity(p):
@@ -851,16 +868,101 @@ def state_color(state: str) -> str:
     return STATE_COLOR.get(state, 'quiet')
 
 
+# Ctrl+Enter. A terminal normally sends plain CR for it, so tmux is asked to
+# report modified keys (panel.conf sets extended-keys always) and it arrives as
+# this sequence, which ncurses does not map to a key of its own.
+CTRL_ENTER = '<ctrl-enter>'
+CTRL_ENTER_SEQUENCE = '[27;5;13~'
+# Leaves interaction mode. Everything else is forwarded to the agent, so this
+# has to be something an agent CLI will not want: Ctrl-] is the old telnet
+# escape and is unused by Claude Code, Codex, OpenCode and Copilot.
+INTERACT_EXIT = '\x1d'
+
+# Keys the UI forwards to an agent by name rather than as literal text.
+TMUX_KEY_NAMES = {
+    curses.KEY_UP: 'Up', curses.KEY_DOWN: 'Down',
+    curses.KEY_LEFT: 'Left', curses.KEY_RIGHT: 'Right',
+    curses.KEY_HOME: 'Home', curses.KEY_END: 'End',
+    curses.KEY_PPAGE: 'PPage', curses.KEY_NPAGE: 'NPage',
+    curses.KEY_BACKSPACE: 'BSpace', curses.KEY_DC: 'DC',
+    curses.KEY_IC: 'IC', curses.KEY_BTAB: 'BTab',
+}
+
+
+def tmux_key_argument(key):
+    """How to hand one keypress to `tmux send-keys`, or None to drop it.
+
+    Returns ('literal', text) for text to type verbatim -- which preserves a
+    leading space, among other things -- or ('key', name) for a named key.
+    """
+    if isinstance(key, int):
+        name = TMUX_KEY_NAMES.get(key)
+        return ('key', name) if name else None
+    if key in ('\n', '\r'):
+        return ('key', 'Enter')
+    if key == '\t':
+        return ('key', 'Tab')
+    if key in ('\x7f', '\b'):
+        return ('key', 'BSpace')
+    if key == '\x1b':
+        return ('key', 'Escape')
+    if len(key) == 1 and '\x01' <= key <= '\x1a':
+        return ('key', 'C-' + chr(ord(key) + 96))
+    if key.isprintable():
+        return ('literal', key)
+    return None
+
+
+def read_key(screen, pending: list, frame_ms: int):
+    """get_wch(), plus recognition of Ctrl+Enter.
+
+    ncurses has no entry for the sequence, so an Escape is followed up briefly
+    to see whether the rest of it arrives. Anything else that follows an Escape
+    is handed back, so a real Escape is never swallowed.
+    """
+    if pending:
+        return pending.pop(0)
+    key = screen.get_wch()
+    if key != '\x1b':
+        return key
+    screen.timeout(40)
+    try:
+        collected = ''
+        while len(collected) < len(CTRL_ENTER_SEQUENCE):
+            try:
+                nxt = screen.get_wch()
+            except curses.error:
+                break
+            if not isinstance(nxt, str):
+                pending.append(nxt)
+                break
+            collected += nxt
+            if not CTRL_ENTER_SEQUENCE.startswith(collected):
+                break
+        if collected == CTRL_ENTER_SEQUENCE:
+            return CTRL_ENTER
+        pending.extend(collected)
+        return '\x1b'
+    finally:
+        screen.timeout(frame_ms)
+
+
 # How long the UI waits for a key between frames.  While the panel is hidden
 # there is no client to draw for and no key can arrive, so it waits much longer
 # instead of rebuilding a frame nobody sees four times a second.
 FRAME_MS = 250
 HIDDEN_FRAME_MS = 1000
+# Typed characters only appear when the preview is next captured, so poll it
+# much harder while interacting.
+INTERACT_PREVIEW_SECONDS = 0.12
 
-_FOOTER_COMMON = ('↑↓/jk Select   Enter Open   / Filter   PgUp/PgDn History   End Live')
+_FOOTER_COMMON = ('↑↓/jk Select   Enter Interact   Ctrl-Enter/o Open pane   '
+                  '/ Filter   PgUp/PgDn History')
 # The panning and sizing keys only mean something inside the floating panel.
 FOOTER_PANEL = _FOOTER_COMMON + '   m Move/resize   q Hide'
 FOOTER_PLAIN = _FOOTER_COMMON + '   q Close'
+FOOTER_INTERACT = ('INTERACTING  ·  keys go to the agent  ·  '
+                   'Ctrl-] stop  ·  Ctrl-Enter or o open the pane')
 FOOTER_MOVE = ('MOVE  ·  ↑↓←→ or hjkl Move panel   -/= Size   0 Centre   '
                'Enter/Esc Done')
 
@@ -904,6 +1006,9 @@ def tui(screen, backend, runtime: Path, sort_mode='attention', panel=False):
     # detaches it so the list can be browsed without changing the preview.
     sidebar_follow = True
     last_click = (0.0, -1)
+    # The pane keys are currently being forwarded to, if any.
+    interacting = None
+    pending_keys = []
 
     def put(y, x, s, style=0, limit=None):
         h, w = screen.getmaxyx()
@@ -962,6 +1067,10 @@ def tui(screen, backend, runtime: Path, sort_mode='attention', panel=False):
                 selected_idx = max(0, min(selected_idx, len(rows) - 1))
             pane = rows[selected_idx] if rows else None
             selected = identity(pane)
+            if interacting and not any(r.pane_id == interacting for r in snap.panes):
+                interacting = None
+                poll.set_interactive(False)
+                notice = 'That agent is gone; stopped interacting.'
             if selected != last_id:
                 scroll = 0
                 notice = ''
@@ -1061,8 +1170,12 @@ def tui(screen, backend, runtime: Path, sort_mode='attention', panel=False):
                         f'History · {scroll} lines from live bottom  |  End: live',
                         attr('attention'), right)
                 else:
-                    put(h - 3, x, 'READ ONLY  •  Enter to control the original pane',
-                        attr('quiet'), right)
+                    put(h - 3, x,
+                    'LIVE  •  typing goes to this agent'
+                    if interacting == pane.pane_id else
+                    'READ ONLY  •  Enter to interact, Ctrl-Enter to open the pane',
+                    attr('accent') if interacting == pane.pane_id
+                    else attr('quiet'), right)
             else:
                 msg = ('Scanning tmux panes…' if not snap.ready else
                        ('No matching agents' if query else 'No agent panes found'))
@@ -1076,17 +1189,45 @@ def tui(screen, backend, runtime: Path, sort_mode='attention', panel=False):
             footer = notice or ('Refresh error: ' + snap.error if snap.error else
                                 'Filter: type to narrow · Enter apply · Esc clear'
                                 if searching else FOOTER_MOVE if moving else
+                                FOOTER_INTERACT if interacting else
                                 (FOOTER_PANEL if panel else FOOTER_PLAIN))
             put(h - 1, 1, footer,
                 attr('error') if notice or snap.error else
-                attr('accent') | curses.A_BOLD if moving else attr('quiet'))
+                attr('accent') | curses.A_BOLD if moving or interacting
+                else attr('quiet'))
             screen.refresh()
 
             try:
-                key = screen.get_wch()
+                key = read_key(screen, pending_keys, FRAME_MS)
             except curses.error:
                 continue
             notice = ''
+
+            # Interaction mode: everything except the exit key belongs to the
+            # agent, so it is handled before any of the UI's own bindings.
+            if interacting:
+                if key == INTERACT_EXIT:
+                    interacting = None
+                    poll.set_interactive(False)
+                elif key == CTRL_ENTER:
+                    # Only the unambiguous chord opens the pane from here: a
+                    # printable key like "o" is text the agent should receive.
+                    notice = open_pane(pane) if pane else 'No agent selected.'
+                    if not notice:
+                        interacting = None
+                        poll.set_interactive(False)
+                        if panel:
+                            backend.hide_panel()
+                            continue
+                        break
+                else:
+                    try:
+                        backend.send_key(interacting, key)
+                    except BackendError as exc:
+                        notice = str(exc)
+                        interacting = None
+                        poll.set_interactive(False)
+                continue
 
             if key == curses.KEY_MOUSE:
                 try:
@@ -1198,6 +1339,11 @@ def tui(screen, backend, runtime: Path, sort_mode='attention', panel=False):
             elif panel and move_panel(key, PAN_KEYS):
                 continue
             elif key in ('\n', '\r', curses.KEY_ENTER) and pane:
+                # Talk to the agent from here rather than switching to it.
+                interacting = pane.pane_id
+                poll.set_interactive(True)
+                scroll = 0
+            elif key in (CTRL_ENTER, 'o') and pane:
                 notice = open_pane(pane)
                 if not notice:
                     if panel:

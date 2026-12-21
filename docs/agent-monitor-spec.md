@@ -304,11 +304,30 @@ prefix + m G    Convert current shell pane to monitor (deferred)
 Keys inside the panel:
 
 ```
-j / k / Up / Down   Select agent          Enter   Open the selected pane
-/                   Filter                PgUp/PgDn  Scroll preview history
-End                 Back to live          q / Esc Hide the panel (stays warm)
-m                   Move mode             Q       Stop the panel process
+j / k / Up / Down   Select agent          Enter        Interact with the agent
+/                   Filter                Ctrl-Enter/o Open the selected pane
+End                 Back to live          PgUp/PgDn    Scroll preview history
+m                   Move mode             q / Esc      Hide the panel (warm)
+Ctrl-]              Stop interacting      Q            Stop the panel process
 ```
+
+**Interaction mode** forwards every key to the selected agent's pane with
+`send-keys` and shows the result in the preview, which polls at 0.12s while
+interacting instead of 0.55s. The client is never switched, so the agent is
+driven from inside the panel. Printable keys are sent with `send-keys -l` so a
+leading space survives; everything else is sent by tmux key name. `Ctrl-]`
+leaves; it has to be a key no agent CLI wants, because `Escape`, `Tab`,
+`Ctrl-C` and the arrows are all passed through. The mode ends by itself if the
+agent disappears.
+
+**Ctrl+Enter** needs `extended-keys always`, which `panel.conf` sets for the
+panel's own server. A terminal sends plain CR for the chord otherwise, and
+ncurses has no entry for the sequence tmux then reports (`CSI 27;5;13~`), so
+`read_key` follows an Escape up briefly to recognise it -- handing back
+anything else so a real Escape is never swallowed. Measured through the full
+stack: with the user's own tmux at its default the chord still arrives as
+`Enter`, because *their* server normalises it first, so `o` is kept as the
+equivalent that always works.
 
 In move mode the plain arrows and `hjkl` move the panel, `-`/`=` resize, `0`
 re-centres, `Enter`/`Esc` leaves. `Shift`+arrows and `H J K L` also nudge

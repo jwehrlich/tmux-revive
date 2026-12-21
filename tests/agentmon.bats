@@ -377,3 +377,82 @@ PY
   assert_eq "None" "$(_panel_tmux show-options -gv prefix)" \
     "keys typed in the panel reach the UI rather than tmux"
 }
+
+@test "keys destined for an agent map to tmux send-keys arguments" {
+  _require_python
+  run python3 - "$agent_inbox" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('agent_inbox', sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules['agent_inbox'] = m
+spec.loader.exec_module(m)
+curses = m.curses
+
+# Printable text is sent literally, which keeps a leading space intact -- the
+# agents' own hist_ignore_space handling depends on that.
+assert m.tmux_key_argument('a') == ('literal', 'a')
+assert m.tmux_key_argument(' ') == ('literal', ' ')
+# Everything a line editor needs goes by name.
+assert m.tmux_key_argument('\n') == ('key', 'Enter')
+assert m.tmux_key_argument('\r') == ('key', 'Enter')
+assert m.tmux_key_argument('\t') == ('key', 'Tab')
+assert m.tmux_key_argument('\x7f') == ('key', 'BSpace')
+assert m.tmux_key_argument('\x1b') == ('key', 'Escape')
+assert m.tmux_key_argument('\x03') == ('key', 'C-c')
+assert m.tmux_key_argument('\x04') == ('key', 'C-d')
+assert m.tmux_key_argument(curses.KEY_UP) == ('key', 'Up')
+assert m.tmux_key_argument(curses.KEY_BACKSPACE) == ('key', 'BSpace')
+# The exit chord is never forwarded, and unknown keys are dropped rather than
+# sent as something else.
+assert m.tmux_key_argument(m.INTERACT_EXIT) is None
+assert m.tmux_key_argument(curses.KEY_RESIZE) is None
+print('ok')
+PY
+  [ "$status" -eq 0 ] || fail "key mapping mismatch: $output"
+}
+
+@test "Ctrl+Enter is recognised without swallowing a real Escape" {
+  _require_python
+  run python3 - "$agent_inbox" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('agent_inbox', sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules['agent_inbox'] = m
+spec.loader.exec_module(m)
+
+class FakeScreen:
+    """Hands back a scripted key sequence, raising on exhaustion like curses."""
+    def __init__(self, keys):
+        self.keys = list(keys)
+    def timeout(self, _ms):
+        pass
+    def get_wch(self):
+        if not self.keys:
+            raise m.curses.error('no input')
+        return self.keys.pop(0)
+
+# tmux reports Ctrl+Enter as CSI 27;5;13~ once extended-keys is on.
+pending = []
+screen = FakeScreen(['\x1b'] + list(m.CTRL_ENTER_SEQUENCE))
+assert m.read_key(screen, pending, 250) == m.CTRL_ENTER, 'chord not recognised'
+assert pending == [], pending
+
+# A lone Escape stays an Escape -- agents use it to cancel, so losing it would
+# be worse than missing the chord.
+pending = []
+screen = FakeScreen(['\x1b'])
+assert m.read_key(screen, pending, 250) == '\x1b'
+
+# An Escape followed by something else gives back both, in order.
+pending = []
+screen = FakeScreen(['\x1b', 'x'])
+assert m.read_key(screen, pending, 250) == '\x1b'
+assert m.read_key(screen, pending, 250) == 'x'
+
+# Ordinary keys are untouched.
+pending = []
+assert m.read_key(FakeScreen(['q']), pending, 250) == 'q'
+print('ok')
+PY
+  [ "$status" -eq 0 ] || fail "escape handling mismatch: $output"
+}

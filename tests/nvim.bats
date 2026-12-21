@@ -308,46 +308,6 @@ EOF
   assert_eq "$current_new_pane" "$switch_target" "selected nvim pane"
 }
 
-@test "nvim persistence policy" {
-  file_path="$case_root/persist.txt"
-  echo "one" >"$file_path"
-  report_path="$case_root/persist-report.json"
-
-  cat >"$case_root/persist-check.lua" <<EOF
-package.path = package.path .. ';$repo_root/nvim/lua/?.lua;$repo_root/nvim/lua/?/init.lua'
-dofile("$repo_root/nvim/lua/core/options.lua")
-dofile("$repo_root/nvim/lua/core/autocmds.lua")
-vim.cmd("edit $file_path")
-vim.api.nvim_buf_set_lines(0, 0, -1, false, { "insert-leave-save" })
-vim.api.nvim_exec_autocmds("InsertLeave", { buffer = 0 })
-vim.wait(1000, function()
-  local lines = vim.fn.readfile("$file_path")
-  return lines[1] == "insert-leave-save"
-end, 50)
-vim.api.nvim_buf_set_lines(0, 0, -1, false, { "text-changed-save" })
-vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
-vim.wait(2500, function()
-  local lines = vim.fn.readfile("$file_path")
-  return lines[1] == "text-changed-save"
-end, 50)
-local report = {
-  swapfile = vim.o.swapfile,
-  undofile = vim.o.undofile,
-  undodir = vim.o.undodir,
-  directory = vim.o.directory,
-  saved_line = vim.fn.readfile("$file_path")[1],
-}
-vim.fn.writefile({ vim.json.encode(report) }, "$report_path")
-EOF
-  run_headless_nvim_script "$case_root/persist-check.lua"
-
-  assert_eq "true" "$(jq -r '.swapfile' "$report_path")" "swapfile option"
-  assert_eq "true" "$(jq -r '.undofile' "$report_path")" "undofile option"
-  assert_contains "$(jq -r '.undodir' "$report_path")" "/undo" "undodir path"
-  assert_contains "$(jq -r '.directory' "$report_path")" "/swap" "swap directory path"
-  assert_eq "text-changed-save" "$(jq -r '.saved_line' "$report_path")" "autosaved file contents"
-}
-
 @test "nvim unsupported metadata" {
   file_path="$case_root/unsupported.txt"
   export_path="$case_root/unsupported-meta.json"

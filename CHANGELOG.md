@@ -7,9 +7,9 @@
 - **AI agent panel** — a movable floating panel listing every Claude Code,
   Codex, OpenCode and GitHub Copilot CLI pane on the server, with the session
   list on the left and a live preview of the selected agent filling the rest.
-  `Enter` switches to that agent's real pane. Opt-in via
-  `@tmux-revive-agent-monitor 'on'`; needs python 3.9+ with `curses`, and the
-  rest of the plugin is unaffected without it.
+  `Enter` talks to that agent in place, `Ctrl+Enter` (or `o`) opens its real
+  pane. Opt-in via `@tmux-revive-agent-monitor 'on'`; needs python 3.9+ with
+  `curses`, and the rest of the plugin is unaffected without it.
   - Manage-mode keys: `a` show/hide the panel, `A` jump to the agent needing
     attention, `M` mark the current pane as an agent pane, `d` unmark it.
   - Panel keys: `j`/`k` select, `/` filter, `PgUp`/`PgDn` preview history,
@@ -45,6 +45,20 @@
   derived state and tmux/process identity. Activity detection hashes pane
   contents with a per-run salt, so stored state cannot be used to test guesses
   about what a pane contained. Nothing leaves the machine.
+
+### Interaction mode
+
+- **`Enter` now talks to the agent from inside the panel.** Keys are forwarded
+  to its pane and the output comes back in the preview, which polls at 0.12s
+  while interacting. The client never switches, so the agent stays put and the
+  list stays in view. `Ctrl-]` stops; everything else, including `Escape`,
+  `Tab`, `Ctrl-C` and the arrows, is passed through.
+- **`Ctrl+Enter` (or `o`) opens the agent's pane**, which is what `Enter` used
+  to do. A terminal sends plain CR for the chord, so the panel's server asks
+  tmux to report modified keys; the user's own tmux needs
+  `set -s extended-keys always` for it to survive, and `o` does the same job
+  without it. Mouse behaviour is unchanged -- a double click still opens the
+  pane.
 
 ### Mouse support
 
@@ -109,13 +123,25 @@
 
 ### Tests
 
-- `tests/agentmon.bats` (14 tests, wired into CI) covering detection including
+- `tests/agentmon.bats` (16 tests, wired into CI) covering detection including
   the wrapper-script and versioned-install layouts, the fixtures in
   `tests/fixtures/agent-screens/`, state inference, jump priority, mark
   round-trip, popup geometry and clamping, tmux centring versus an explicitly
   moved panel, state-file privacy, mouse hit-testing, the panel never becoming a
-  session on the user's server, and the panel's server not reading the user's
-  tmux config.
+  session on the user's server, the panel's server not reading the user's tmux
+  config, the key mapping used to forward keystrokes to an agent, and Ctrl+Enter
+  being recognised without swallowing a real Escape.
+- **Neovim is pinned in CI and tested across versions** — the workflow used to
+  install whatever `releases/latest` pointed at, which is how 0.13 broke the
+  suite on an unrelated commit. Dependency setup moved to a composite action
+  taking the Neovim tag, and a matrix job runs `tests/nvim.bats` plus the
+  history-ignore case against 0.11.7, 0.12.7 and 0.13.0.
+- **Dropped the nvim persistence-policy case** — it `dofile`d
+  `nvim/lua/core/{options,autocmds}.lua`, which this repo does not ship, and
+  asserted swapfile/undofile/undodir and save-on-`InsertLeave`. None of that is
+  tmux-revive's: `send_to_nvim.lua` sets no such option and registers no such
+  autocommand, so the case could only ever pass against the author's personal
+  config and was skipped everywhere else.
 
 ## 2026-05-12 — Shortcut Carousel
 
