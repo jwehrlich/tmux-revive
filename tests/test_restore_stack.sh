@@ -106,6 +106,28 @@ wait_for_file_content() {
   return 1
 }
 
+# Send a command to a pane and wait for the file it redirects into.
+#
+# The first keystroke after an interrupt can be swallowed while zsh is still
+# bringing its line editor back up -- on a loaded runner `fc -ln 1 > probe`
+# arrived as `c -ln 1 > probe`, so the probe held "command not found: c"
+# instead of the history. Each attempt rewrites the file with `>`, so retrying
+# is safe.
+send_until_file_content() {
+  local pane="$1"
+  local command="$2"
+  local path="$3"
+  local attempts="${4:-10}"
+  local i
+
+  for ((i = 0; i < attempts; i++)); do
+    tmux send-keys -t "$pane" "$command" C-m
+    wait_for_file_content "$path" 12 0.25 && return 0
+  done
+
+  return 1
+}
+
 wait_for_jq_value() {
   local path="$1"
   local jq_expr="$2"
@@ -1824,9 +1846,9 @@ test_restored_autorun_command_not_added_to_zsh_history() {
   wait_for_pane_text "$restored_pane" "probe-before-history-check" 60 0.25 || fail "restored tail output did not resume before history suppression check"
   tmux send-keys -t "$restored_pane" C-c
   wait_for_pane_command "$restored_pane" zsh 60 0.25 || fail "restored pane did not return to zsh before history check"
-  tmux send-keys -t "$restored_pane" "fc -ln 1 > $(printf '%q' "$history_probe") 2>&1" C-m
-  wait_for_file_content "$history_probe" 60 0.25 \
-    || fail "history probe produced nothing (exists=$([ -f "$history_probe" ] && echo yes || echo no), contents=[$(cat "$history_probe" 2>/dev/null)], histfile=[$(cat "$zdotdir/.zsh_history" 2>/dev/null | tr '\n' '|')])"
+  send_until_file_content "$restored_pane" \
+    "fc -ln 1 > $(printf '%q' "$history_probe")" "$history_probe" \
+    || fail "history probe produced nothing (contents=[$(cat "$history_probe" 2>/dev/null)])"
 
   history_contents="$(cat "$history_probe")"
   assert_contains "$history_contents" "echo seeded-history" \
@@ -1876,8 +1898,9 @@ test_restored_nvim_command_not_added_to_zsh_history() {
   wait_for_file "$TMUX_TEST_NVIM_RESTORE_LOG" 60 0.25 || fail "restored nvim did not launch for history test"
   restored_pane="$(tmux list-panes -t work -F '#{pane_id}' | head -n 1)"
   wait_for_pane_command "$restored_pane" zsh 60 0.25 || fail "restored nvim pane did not return to zsh after shim exit"
-  tmux send-keys -t "$restored_pane" "fc -ln 1 > $(printf '%q' "$history_probe")" C-m
-  wait_for_file_content "$history_probe" 60 0.25 || fail "nvim history probe file was not created"
+  send_until_file_content "$restored_pane" \
+    "fc -ln 1 > $(printf '%q' "$history_probe")" "$history_probe" \
+    || fail "nvim history probe file was not created"
 
   history_contents="$(cat "$history_probe")"
   assert_contains "$history_contents" "echo seeded-history" "seeded zsh history remains available after nvim restore"
@@ -2392,8 +2415,10 @@ test_restored_zsh_uses_shared_history_file() {
   "$restore_state" --session-name work --yes >/dev/null
 
   restored_pane="$(tmux list-panes -t work -F '#{pane_id}' | head -n 1)"
-  tmux send-keys -t "$restored_pane" "fc -ln 1 | grep -F 'echo from-restored-history' > $(printf '%q' "$history_probe")" C-m
-  wait_for_file_content "$history_probe" 60 0.25 || fail "restored zsh did not expose shared history file"
+  send_until_file_content "$restored_pane" \
+    "fc -ln 1 | grep -F 'echo from-restored-history' > $(printf '%q' "$history_probe")" \
+    "$history_probe" \
+    || fail "restored zsh did not expose shared history file"
   assert_contains "$(cat "$history_probe")" "echo from-restored-history" "restored zsh history content"
 
   restore_test_shell_env
