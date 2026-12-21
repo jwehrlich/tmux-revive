@@ -1810,7 +1810,14 @@ test_restored_autorun_command_not_added_to_zsh_history() {
   wait_for_file "$history_probe" 60 0.25 || fail "history probe file was not created"
 
   history_contents="$(cat "$history_probe")"
-  assert_contains "$history_contents" "echo seeded-history" "seeded zsh history remains available after interrupt"
+  if ! printf '%s' "$history_contents" | grep -qF "echo seeded-history"; then
+    # Say why, rather than just that: whether the restored shell is zsh at all,
+    # where it thinks its history lives, and what it actually loaded.
+    tmux send-keys -t "$restored_pane" \
+      "print -r -- \"DIAG shell=\$0 ZDOTDIR=\$ZDOTDIR HISTFILE=\$HISTFILE SAVEHIST=\$SAVEHIST\" > $(printf '%q' "$history_probe.diag")" C-m
+    wait_for_file "$history_probe.diag" 20 0.25 || true
+    fail "seeded zsh history remains available after interrupt: probe=[$history_contents] diag=[$(cat "$history_probe.diag" 2>/dev/null)] seedfile=[$(cat "$zdotdir/.zsh_history" 2>/dev/null)]"
+  fi
   assert_not_contains "$history_contents" "tail -f $log_path" "restore auto-run command not added to zsh history"
 
   restore_test_shell_env
