@@ -2049,7 +2049,7 @@ test_three_window_mixed_restore_scenario() {
   # Wait for the listing itself rather than a fixed second: the save captures
   # the pane's visible text, so the output has to be on screen first.
   wait_for_pane_text "$window2_pane2" "$(basename "$file_gamma")" 60 0.25 \
-    || fail "window2 pane2 ls output did not appear before save"
+    || fail "window2 pane2 ls output did not appear before save (pane=[$(tmux capture-pane -p -S -20 -t "$window2_pane2" | tr '\n' '|')] dir=[$(ls -A "$dir_gamma" 2>&1 | tr '\n' ',')])"
 
   send_until_pane_command "$window3_pane1" "cd $(printf '%q' "$dir_delta") && tail -f $(printf '%q' "$file_delta")" tail \
     || fail "window3 pane1 did not start tail before save"
