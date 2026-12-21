@@ -2666,6 +2666,12 @@ send "\002d"
 expect eof
 EOF
   chmod +x "$case_root/bind-save.expect"
+  if ! command -v expect >/dev/null 2>&1; then
+    # The bats suites skip this case the same way; without the guard the
+    # script dies with a bad-interpreter exit 126 that says nothing useful.
+    printf 'SKIP: bind-save-key (expect not installed)\n'
+    return 0
+  fi
   "$case_root/bind-save.expect"
 
   wait_for_file "$latest_path" 80 0.25 || fail "bind save key did not create latest snapshot"
