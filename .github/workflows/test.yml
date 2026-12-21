@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  # Neovim for the suites that are not about a specific Neovim version. The
+  # nvim job below covers the supported range.
+  NVIM_VERSION: v0.13.0
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -14,36 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y tmux jq bats zsh expect
-
-          # Install yq
-          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
-          sudo chmod +x /usr/local/bin/yq
-
-          # Install fzf
-          FZF_VERSION=$(curl -s https://api.github.com/repos/junegunn/fzf/releases/latest | jq -r '.tag_name // "v0.56.0"')
-          curl -Lo /tmp/fzf.tar.gz "https://github.com/junegunn/fzf/releases/download/${FZF_VERSION}/fzf-${FZF_VERSION#v}-linux_amd64.tar.gz"
-          sudo tar -xzf /tmp/fzf.tar.gz -C /usr/local/bin/
-
-          # Install neovim
-          curl -Lo /tmp/nvim.tar.gz https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.tar.gz
-          sudo tar -xzf /tmp/nvim.tar.gz -C /opt/
-          sudo ln -sf /opt/nvim-linux-x86_64/bin/nvim /usr/local/bin/nvim
-
-      - name: Verify dependencies
-        run: |
-          tmux -V
-          zsh --version
-          expect -v
-          python3 --version
-          jq --version
-          yq --version
-          fzf --version
-          nvim --version | head -1
-          bats --version
+      - uses: ./.github/actions/setup
+        with:
+          nvim-version: ${{ env.NVIM_VERSION }}
 
       - name: Run core test suite
         run: bash tests/test_restore_stack.sh all
@@ -56,3 +34,27 @@ jobs:
 
       - name: Run AI agent monitor test suite
         run: bats tests/agentmon.bats
+
+  nvim:
+    name: nvim ${{ matrix.nvim }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      # One Neovim version failing should still tell us about the others.
+      fail-fast: false
+      matrix:
+        nvim: ['v0.11.7', 'v0.12.7', 'v0.13.0']
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup
+        with:
+          nvim-version: ${{ matrix.nvim }}
+
+      - name: Run nvim integration suite
+        run: bats tests/nvim.bats
+
+      - name: Run nvim history-ignore case
+        run: bash tests/test_restore_stack.sh nvim-history-ignore

@@ -1,0 +1,54 @@
+name: Set up test dependencies
+description: Installs tmux, bats, zsh, expect, jq, yq, fzf and a pinned Neovim.
+
+inputs:
+  nvim-version:
+    description: Neovim release tag to install, e.g. v0.13.0.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install packages
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y tmux jq bats zsh expect
+
+    - name: Install yq
+      shell: bash
+      run: |
+        sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+        sudo chmod +x /usr/local/bin/yq
+
+    - name: Install fzf
+      shell: bash
+      run: |
+        FZF_VERSION=$(curl -s https://api.github.com/repos/junegunn/fzf/releases/latest | jq -r '.tag_name // "v0.56.0"')
+        curl -Lo /tmp/fzf.tar.gz "https://github.com/junegunn/fzf/releases/download/${FZF_VERSION}/fzf-${FZF_VERSION#v}-linux_amd64.tar.gz"
+        sudo tar -xzf /tmp/fzf.tar.gz -C /usr/local/bin/
+
+    - name: Install Neovim ${{ inputs.nvim-version }}
+      shell: bash
+      run: |
+        # Pinned, never "latest": a Neovim release has broken this suite on its
+        # own before (0.13 started enforcing the ~108-byte --listen socket path
+        # limit), and an unpinned install turns that into a surprise failure on
+        # an unrelated commit.
+        curl -fLo /tmp/nvim.tar.gz \
+          "https://github.com/neovim/neovim/releases/download/${{ inputs.nvim-version }}/nvim-linux-x86_64.tar.gz"
+        sudo tar -xzf /tmp/nvim.tar.gz -C /opt/
+        sudo ln -sf /opt/nvim-linux-x86_64/bin/nvim /usr/local/bin/nvim
+
+    - name: Verify dependencies
+      shell: bash
+      run: |
+        tmux -V
+        zsh --version
+        expect -v
+        python3 --version
+        jq --version
+        yq --version
+        fzf --version
+        nvim --version | head -1
+        bats --version
