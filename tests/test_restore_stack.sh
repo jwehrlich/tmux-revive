@@ -306,6 +306,13 @@ setup_case() {
   fi
 
   case_root="$test_base/$name"
+
+  # nvim --listen sockets need a short path: a unix socket address is capped
+  # around 108 bytes and nvim 0.13 rejects anything longer outright ("Failed
+  # to --listen: invalid argument"), where older versions accepted it.  The
+  # case directory alone can exceed that, so keep the sockets out of it.
+  [ -n "${nvim_socket_dir:-}" ] && rm -rf "$nvim_socket_dir"
+  nvim_socket_dir="$(mktemp -d "${TMUX_TMPDIR:-/tmp}/rvnv.XXXXXX")"
   socket_name="tmux-revive-${name}"
   "$real_tmux" -L "$socket_name" kill-server >/dev/null 2>&1 || true
 
@@ -1863,7 +1870,7 @@ test_restored_nvim_command_not_added_to_zsh_history() {
   setup_case "restored-nvim-command-not-in-zsh-history"
   sample_dir="$(cd "$case_root" && pwd -P)"
   file_a="$sample_dir/file-a.txt"
-  nvim_socket="$case_root/headless-nvim.sock"
+  nvim_socket="$nvim_socket_dir/headless-nvim.sock"
   history_probe="$case_root/nvim-history-probe.txt"
   zdotdir="$case_root/zdotdir"
   save_test_shell_env
@@ -1925,8 +1932,8 @@ test_three_window_mixed_restore_scenario() {
   file_beta="$dir_beta/beta.log"
   file_gamma="$dir_gamma/gamma.txt"
   file_delta="$dir_delta/delta.log"
-  nvim_socket_one="$case_root/window1-pane1.sock"
-  nvim_socket_two="$case_root/window2-pane1.sock"
+  nvim_socket_one="$nvim_socket_dir/window1-pane1.sock"
+  nvim_socket_two="$nvim_socket_dir/window2-pane1.sock"
 
   mkdir -p "$dir_alpha" "$dir_beta" "$dir_gamma" "$dir_delta"
   setup_test_zsh_env "$zdotdir" ': 1700000000:0;echo mixed-session-history'
@@ -2045,8 +2052,8 @@ test_two_window_layout_restore_scenario() {
   start_file="$start_dir/start.txt"
   tail_file="$tail_dir/backtrace.log"
   other_file="$nvim_dir/other.txt"
-  nvim_socket_one="$case_root/window1-pane1.sock"
-  nvim_socket_two="$case_root/window2-pane1.sock"
+  nvim_socket_one="$nvim_socket_dir/window1-pane1.sock"
+  nvim_socket_two="$nvim_socket_dir/window2-pane1.sock"
 
   mkdir -p "$start_dir" "$tail_dir" "$nvim_dir" "$ls_dir"
   setup_test_zsh_env "$zdotdir" ': 1700000000:0;echo two-window-layout-history'
@@ -2789,7 +2796,7 @@ test_nvim_snapshot_and_direct_restore() {
   file_a="$sample_dir/file-a.txt"
   file_b="$sample_dir/file-b.txt"
   file_c="$sample_dir/file-c.txt"
-  nvim_socket="$case_root/headless-nvim.sock"
+  nvim_socket="$nvim_socket_dir/headless-nvim.sock"
   restore_report="$case_root/restore-report.json"
 
   seq 1 20 >"$file_a"
@@ -2910,7 +2917,7 @@ test_nvim_restore_via_tmux_restore() {
   file_a="$sample_dir/file-a.txt"
   file_b="$sample_dir/file-b.txt"
   file_c="$sample_dir/file-c.txt"
-  nvim_socket="$case_root/headless-nvim.sock"
+  nvim_socket="$nvim_socket_dir/headless-nvim.sock"
   zdotdir="$case_root/zdotdir"
   save_test_shell_env
   setup_test_zsh_env "$zdotdir"

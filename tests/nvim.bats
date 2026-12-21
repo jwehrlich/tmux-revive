@@ -18,7 +18,7 @@ teardown() {
   file_a="$sample_dir/file-a.txt"
   file_b="$sample_dir/file-b.txt"
   file_c="$sample_dir/file-c.txt"
-  nvim_socket="$case_root/headless-nvim.sock"
+  nvim_socket="$nvim_socket_dir/headless-nvim.sock"
   restore_report="$case_root/restore-report.json"
 
   seq 1 20 >"$file_a"
@@ -137,7 +137,7 @@ EOF
   file_a="$sample_dir/file-a.txt"
   file_b="$sample_dir/file-b.txt"
   file_c="$sample_dir/file-c.txt"
-  nvim_socket="$case_root/headless-nvim.sock"
+  nvim_socket="$nvim_socket_dir/headless-nvim.sock"
   zdotdir="$case_root/zdotdir"
   save_test_shell_env
   setup_test_zsh_env "$zdotdir"

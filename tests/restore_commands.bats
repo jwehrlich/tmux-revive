@@ -216,7 +216,7 @@ EOF
 @test "restored nvim command not added to zsh history" {
   sample_dir="$(cd "$case_root" && pwd -P)"
   file_a="$sample_dir/file-a.txt"
-  nvim_socket="$case_root/headless-nvim.sock"
+  nvim_socket="$nvim_socket_dir/headless-nvim.sock"
   history_probe="$case_root/nvim-history-probe.txt"
   zdotdir="$case_root/zdotdir"
   save_test_shell_env
